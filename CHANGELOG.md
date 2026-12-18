@@ -9,6 +9,7 @@
 - Drawing a second window no longer kills the first: windows don't fling away with a hand sweep (only ✕ closes them), and clicks pause while both hands are up.
 - A window's voice task is never dropped if Zenith was already listening; it waits its turn. Live words appear in the right window.
 - "Close everything" leaves windows that are still working.
+- Several requests in one sentence: "play some music, check my email and give me today's tasks" starts the music instantly (your last playlist) and hands the rest to Claude.
 - The Music icon is now Spotify: it opens your player, or your playlists if nothing's playing.
 
 ## Round 11 (18 Dec) — from Roamies, plus your requests

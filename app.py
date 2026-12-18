@@ -376,6 +376,23 @@ async def handle(text):
         await AGENTS.start(wid, m.group(1).strip())
         await send({"type": "status", "text": "READY"})
         return
+    parts = split_requests(text)
+    if len(parts) > 1:  # "play some music, check my email and give me today's tasks": several requests at once
+        quick, rest = [], []
+        for p in parts:
+            try:
+                a = fast.match(p, BRAIN.panel_open)
+            except Exception:
+                a = None
+            if a and a[0][:2] == ("spotify", "pick") and spot_last().get("href"):
+                a = [("spotify_last",)]  # no "which playlist?" mid-sentence: carry on with your last one
+            (quick.extend(a) if a else rest.append(p))
+        if quick:
+            log(f"split {parts} -> instant {quick}, Claude: {rest}")
+            await run_fast(quick, t0, text, done=not rest)
+            if rest:
+                await BRAIN.ask(" and ".join(rest))
+            return
     try:
         actions = fast.match(text, BRAIN.panel_open)
     except Exception as e:
@@ -384,6 +401,19 @@ async def handle(text):
     if not actions:
         await BRAIN.ask(text)
         return
+    await run_fast(actions, t0, text)
+
+
+SPLIT_RE = re.compile(r"\s*(?:,\s*(?:and\s+(?:then\s+)?|then\s+)?|;\s*|\s+and\s+then\s+|\s+and\s+(?=(?:also\s+)?(?:check|give|open|show|play|tell|read|find|write|set|start|close|pause|stop|search|what|make|put|list)\b))", re.I)
+
+
+def split_requests(text):
+    """One sentence with several requests -> its parts. Plain sentences stay whole."""
+    parts = [p.strip(" .") for p in SPLIT_RE.split(text.strip()) if p and p.strip(" .")]
+    return parts if len(parts) > 1 else [text]
+
+
+async def run_fast(actions, t0, text, done=True):
     spoke = False
     for a in actions:
         kind = a[0]
@@ -401,6 +431,10 @@ async def handle(text):
             spoke = True
         elif kind == "spotify":
             spoke = await spotify_action(*a[1:]) or spoke
+        elif kind == "spotify_last":
+            await spotify_play(dict(spot_last()))
+    if not done:
+        return
     if spoke:
         await emit({"type": "done"})
     else:
