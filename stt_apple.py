@@ -1,4 +1,4 @@
-"""Apple's on-device speech recognition (the same system engine Roamies uses), via the small cash-stt helper.
+"""Apple's on-device speech recognition (the same system engine Roamies uses), via the small zenith-stt helper.
 Audio is streamed while you speak, so words appear live and the final text is ready as soon as you stop."""
 import json
 import os
@@ -9,21 +9,21 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BIN = os.path.join(HERE, "stt", "cash-stt")
+BIN = os.path.join(HERE, "stt", "zenith-stt")
 def user_name():
     """Your name, from settings.json ("name"), so speech recognition expects it."""
     try:
-        with open(os.path.expanduser("~/Library/Application Support/Cash/settings.json")) as f:
+        with open(os.path.expanduser("~/Library/Application Support/Zenith/settings.json")) as f:
             return (json.load(f).get("name") or "").strip()
     except Exception:
         return ""
 
 
 NAME = user_name()
-HINTS = "|".join(w for w in ["Cash", NAME, "WhatsApp", "YouTube", "Spotify", "VS Code", "GitHub", "Gmail",
+HINTS = "|".join(w for w in ["Zenith", NAME, "WhatsApp", "YouTube", "Spotify", "VS Code", "GitHub", "Gmail",
                              "ChatGPT", "Claude", "Discord", "Notion"] if w)
 # words Apple often hears slightly wrong
-FIX = [(re.compile(r"\b(Kash|Cache|Catch)\b(?=[,.!?]|\s|$)", re.I), "Cash")]
+FIX = [(re.compile(r"\b(Zenit|Zennith|Zenath|Zeneth|Zenyth|Xenith|Senith|Zenix)\b", re.I), "Zenith")]
 if NAME == "Arman":
     FIX.append((re.compile(r"\b(Armond|Armand|Armin|Armaan|Arm and)\b", re.I), "Arman"))
 

@@ -52,7 +52,7 @@ def match(text, panel_open):
     """Returns a list of actions, or None to let Claude handle it.
     Actions: ("ui", event) send to the page, ("say", text), ("stop",), ("setting", key, value)."""
     t = text.lower().strip().strip(".!?").strip()
-    t = re.sub(r"^(?:hey |ok |okay )?(?:cash[, ]+)?(?:please |can you |could you |would you )?", "", t).strip()
+    t = re.sub(r"^(?:hey |ok |okay )?(?:zenith[, ]+)?(?:please |can you |could you |would you )?", "", t).strip()
     t = re.sub(r"\s+(?:please|for me|now)$", "", t).strip()
     if not t:
         return None
@@ -101,7 +101,7 @@ def match(text, panel_open):
     if re.fullmatch(r"(?:close|clear|hide) (?:everything|all|all (?:the )?cards|the cards|cards)", t):
         return [("ui", {"type": "close_all"})]
 
-    # Cash's own switches
+    # Zenith's own switches
     m = re.fullmatch(rf"({_ON}|{_OFF}) (?:the )?(hand ?gestures?|gestures?|wake ?word|voice (?:activation|command))", t)
     if m:
         on = not re.fullmatch(_OFF, m.group(1))

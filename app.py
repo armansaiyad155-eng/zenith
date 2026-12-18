@@ -1,4 +1,4 @@
-"""Cash: a JARVIS-style Mac assistant. Local web server + native window."""
+"""Zenith: a JARVIS-style Mac assistant. Local web server + native window."""
 import asyncio
 import json
 import os
@@ -14,12 +14,12 @@ import numpy as np
 from aiohttp import web, WSMsgType
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-if os.environ.get("CASH_SITE"):  # started by the native launcher in Cash.app
+if os.environ.get("ZENITH_SITE"):  # started by the native launcher in Zenith.app
     import site
-    site.addsitedir(os.environ["CASH_SITE"])
-    _d = os.path.expanduser("~/Library/Application Support/Cash")
+    site.addsitedir(os.environ["ZENITH_SITE"])
+    _d = os.path.expanduser("~/Library/Application Support/Zenith")
     os.makedirs(_d, exist_ok=True)
-    sys.stdout = sys.stderr = open(os.path.join(_d, "cash.log"), "a", buffering=1)  # catch startup errors too
+    sys.stdout = sys.stderr = open(os.path.join(_d, "zenith.log"), "a", buffering=1)  # catch startup errors too
 sys.path.insert(0, HERE)
 
 import brain as brain_mod
@@ -33,7 +33,7 @@ import audio as audio_mod  # noqa: E402
 
 WEB = os.path.join(HERE, "web")
 MODELS = voice.MODELS
-LOG = os.path.join(brain_mod.DATA, "cash.log")
+LOG = os.path.join(brain_mod.DATA, "zenith.log")
 
 sockets = set()
 loop = None
@@ -120,12 +120,12 @@ async def stop_all():
     await BRAIN.interrupt()
 
 
-LAST_SAID = []  # recent things Cash said, to drop transcripts of its own voice
+LAST_SAID = []  # recent things Zenith said, to drop transcripts of its own voice
 
 
 def is_echo(text):
-    """Did the mic just hear Cash's own voice? Only counts while Cash is speaking or just stopped (3 s), and
-    a command you give (like "play some music") is never an echo, even if Cash said those words earlier."""
+    """Did the mic just hear Zenith's own voice? Only counts while Zenith is speaking or just stopped (3 s), and
+    a command you give (like "play some music") is never an echo, even if Zenith said those words earlier."""
     import difflib
     if time.time() - LAST_SPOKE[0] > 3:
         return False
@@ -146,20 +146,20 @@ WAKE_RE = None
 
 
 def wake_match(text):
-    """'Cash, open YouTube' -> 'open YouTube'; 'Cash.' -> ''; no wake word -> None.
-    Whisper often hears the name as cache/catch/kash, so those count too."""
+    """'Zenith, open YouTube' -> 'open YouTube'; 'Zenith.' -> ''; no wake word -> None.
+    Speech engines sometimes hear the name as zenit/xenith/senith, so those count too."""
     import re
     global WAKE_RE
     if WAKE_RE is None:
-        WAKE_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay|yo|oh)[\s,]+)?(?:cash|kash|cache|catch|cass|kesh|cush|cashe)\b[\s,.!?:-]*(.*)$",
+        WAKE_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay|yo|oh)[\s,]+)?(?:zenith|zenit|zennith|zenath|zeneth|zenyth|xenith|senith|zenix)\b[\s,.!?:-]*(.*)$",
                              re.I | re.S)
     m = WAKE_RE.match(text.strip())
     return None if m is None else m.group(1).strip()
 
 
 async def wake_loop():
-    """Always-on, fully local: when you speak, the clip is transcribed; if it starts with "Cash", Cash responds.
-    Paused while Cash is speaking or already listening for a command."""
+    """Always-on, fully local: when you speak, the clip is transcribed; if it starts with "Zenith", Zenith responds.
+    Paused while Zenith is speaking or already listening for a command."""
     await asyncio.sleep(3)
     while True:
         s = brain_mod.settings()
@@ -183,14 +183,14 @@ async def wake_loop():
             await stop_all()
             await send({"type": "status", "text": "READY"})
             continue
-        if len(rest.split()) >= 2:  # "Cash, open YouTube": the command came with it
+        if len(rest.split()) >= 2:  # "Zenith, open YouTube": the command came with it
             if PLAYER.busy() or BRAIN.lock.locked():
                 await stop_all()
             await send({"type": "heard", "text": rest})
             asyncio.create_task(handle(rest))
-            while BRAIN.lock.locked() or PLAYER.busy():  # don't listen to Cash's own reply
+            while BRAIN.lock.locked() or PLAYER.busy():  # don't listen to Zenith's own reply
                 await asyncio.sleep(0.2)
-        else:  # just "Cash": acknowledge, then listen for the command
+        else:  # just "Zenith": acknowledge, then listen for the command
             await send({"type": "wake"})
             await asyncio.to_thread(PLAYER.add, *YES_CLIP()) if YES_CLIP() else None
             while PLAYER.busy():
@@ -268,7 +268,7 @@ async def live_captions(listener, rec=None):
 async def _do_listen(manual, target=None):
     global GEN
     WAKE.stop()  # the wake listener must not also grab this command
-    if PLAYER.busy() or BRAIN.lock.locked():  # barge in: talking over Cash interrupts it
+    if PLAYER.busy() or BRAIN.lock.locked():  # barge in: talking over Zenith interrupts it
         await stop_all()
     for _ in range(40):  # let the speaker go fully quiet before the mic opens, so it can't hear itself
         if not PLAYER.busy():
@@ -310,7 +310,7 @@ async def _do_listen(manual, target=None):
         await send({"type": "status", "text": "READY"})
         return
     rest = wake_match(text)
-    if rest:  # "Cash, open YouTube" said after the palm: drop the name
+    if rest:  # "Zenith, open YouTube" said after the palm: drop the name
         text = rest
     await send({"type": "heard", "text": text})
     if target:  # the task for a window you just drew
@@ -333,7 +333,7 @@ async def handle(text):
         await send({"type": "status", "text": "READY"})
         asyncio.create_task(w.follow_up("CONFIRMED: " + text))
         return
-    if SPOT_PICK and time.time() - SPOT_PICK["at"] < 45:  # Cash just asked "which playlist?"
+    if SPOT_PICK and time.time() - SPOT_PICK["at"] < 45:  # Zenith just asked "which playlist?"
         item = pick_playlist(text, SPOT_PICK["items"])
         if item:
             SPOT_PICK.clear()
@@ -342,7 +342,7 @@ async def handle(text):
             log(f"spotify pick {text!r} -> {item['name']}")
             return
     m = NEW_WINDOW.match(text.strip())
-    if m and m.group(1).strip():  # "Cash, in a new window, find ..." : a parallel agent window
+    if m and m.group(1).strip():  # "Zenith, in a new window, find ..." : a parallel agent window
         wid = "w" + uuid.uuid4().hex[:6]
         AGENTS.new(wid)
         await send({"type": "agent_spawn", "id": wid})
@@ -393,11 +393,11 @@ def pick_playlist(text, items):
     import difflib
     t = re.sub(r"[^a-z0-9 ]", "", text.lower())
     names0 = [re.sub(r"[^a-z0-9 ]", "", i["name"].lower()) for i in items]
-    t0 = re.sub(r"^(?:cash )?(?:play |put on |um |uh |my |lets go with |go with |i want )+", "", t).strip()
+    t0 = re.sub(r"^(?:zenith )?(?:play |put on |um |uh |my |lets go with |go with |i want )+", "", t).strip()
     t0 = re.sub(r" (?:playlist|please|on spotify)$", "", t0).strip()
     if t0 in names0:  # an exact name wins, even one like "The 4"
         return items[names0.index(t0)]
-    t = re.sub(r"^(?:cash )?(?:play |put on |um |uh |the |my |playlist |lets go with |go with |i want )+", "", t).strip()
+    t = re.sub(r"^(?:zenith )?(?:play |put on |um |uh |the |my |playlist |lets go with |go with |i want )+", "", t).strip()
     t = re.sub(r" (?:playlist|one|please|on spotify)$", "", t).strip()
     if not t or not items:
         return None
@@ -432,7 +432,7 @@ DUCKED = [False]
 
 
 async def duck_music():
-    """You're about to talk to Cash: pause Spotify so it can hear you (it resumes when Cash is done)."""
+    """You're about to talk to Zenith: pause Spotify so it can hear you (it resumes when Zenith is done)."""
     if SPOTIFY is None or DUCKED[0]:
         return
     try:
@@ -445,7 +445,7 @@ async def duck_music():
 
 
 async def unduck_music():
-    """Resume once Cash has finished answering, unless you changed the music yourself in the meantime."""
+    """Resume once Zenith has finished answering, unless you changed the music yourself in the meantime."""
     if not DUCKED[0]:
         return
     for _ in range(1200):  # up to 2 minutes for a long answer
@@ -560,7 +560,7 @@ async def spotify_action(op, arg=None):
 
 
 SPOTIFY_LOGIN = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
-NEW_WINDOW = re.compile(r"^\W*(?:(?:hey |ok |okay )?cash[, ]+)?(?:please )?(?:in |open |make |create |start |spin up )?(?:a )?"
+NEW_WINDOW = re.compile(r"^\W*(?:(?:hey |ok |okay )?zenith[, ]+)?(?:please )?(?:in |open |make |create |start |spin up )?(?:a )?"
                         r"new (?:window|agent|tab)[,:.]?\s*(?:and |to |that |which )?(.+)$", re.I)
 BRAIN = None
 AGENTS = None
@@ -581,7 +581,7 @@ def main_webview():
 
 
 def set_mini(on):
-    """Shrink Cash into a small orb (top-right) while Claude uses the computer, then restore."""
+    """Shrink Zenith into a small orb (top-right) while Claude uses the computer, then restore."""
     if window is None:
         return
     if PANEL is not None:
@@ -594,12 +594,12 @@ def set_mini(on):
                 sw = webview.screens[0].width
             except Exception:
                 pass
-            window._cash_prev = (window.width, window.height, window.x, window.y)
+            window._zenith_prev = (window.width, window.height, window.x, window.y)
             window.resize(300, 96)
             window.move(sw - 320, 40)
             window.on_top = True
         else:
-            w, h, x, y = getattr(window, "_cash_prev", (1280, 780, 80, 60))
+            w, h, x, y = getattr(window, "_zenith_prev", (1280, 780, 80, 60))
             window.on_top = False
             window.resize(w, h)
             window.move(x, y)
@@ -608,7 +608,7 @@ def set_mini(on):
 
 
 def bring_front():
-    """Put Cash's window in front (so Claude's clicks/typing land in its panel)."""
+    """Put Zenith's window in front (so Claude's clicks/typing land in its panel)."""
     try:
         import AppKit
         from PyObjCTools import AppHelper
@@ -618,7 +618,7 @@ def bring_front():
 
 
 def summon():
-    """Global hotkey: bring Cash forward (un-minimise, restore from mini) and start listening."""
+    """Global hotkey: bring Zenith forward (un-minimise, restore from mini) and start listening."""
     try:
         import AppKit
         w = AppKit.NSApp.windows()
@@ -636,7 +636,7 @@ HOTKEY = "⌃⌥Space"
 
 
 def install_hotkey():
-    """Control-Option-Space from anywhere on the Mac summons Cash and starts listening (needs Accessibility)."""
+    """Control-Option-Space from anywhere on the Mac summons Zenith and starts listening (needs Accessibility)."""
     import AppKit
     from PyObjCTools import AppHelper
     want = AppKit.NSEventModifierFlagControl | AppKit.NSEventModifierFlagOption
@@ -877,7 +877,7 @@ def main():
         fcntl.flock(_lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         sys.exit(0)
-    if os.environ.get("CASH_SITE"):  # launched from Finder: no terminal, so keep output in the log
+    if os.environ.get("ZENITH_SITE"):  # launched from Finder: no terminal, so keep output in the log
         sys.stdout = sys.stderr = open(LOG, "a", buffering=1)
         home = os.path.expanduser("~")
         os.environ["PATH"] = f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "/usr/bin:/bin")
@@ -903,7 +903,7 @@ def main():
     import webview
     import webview_patch
     webview_patch.apply()
-    window = webview.create_window("Cash", url, width=1280, height=780, min_size=(300, 96),
+    window = webview.create_window("Zenith", url, width=1280, height=780, min_size=(300, 96),
                                    background_color="#000000")
     # private_mode=False: the default wipes all website data (your logins in the panel) on every launch
     webview.start(install_hotkey, debug="--debug" in sys.argv, private_mode=False)

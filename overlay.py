@@ -1,4 +1,4 @@
-"""Show-me-how: a see-through layer over the whole screen where Cash rings the exact button to press,
+"""Show-me-how: a see-through layer over the whole screen where Zenith rings the exact button to press,
 captions the step, and waits for your click before the next one. Clicks pass straight through it."""
 import asyncio
 
@@ -38,7 +38,7 @@ class Overlay:
         w.setCollectionBehavior_(AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
                                  | AppKit.NSWindowCollectionBehaviorStationary
                                  | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary)
-        w.setSharingType_(AppKit.NSWindowSharingNone)  # never in Cash's own screenshots
+        w.setSharingType_(AppKit.NSWindowSharingNone)  # never in Zenith's own screenshots
         v = AppKit.NSView.alloc().initWithFrame_(Foundation.NSMakeRect(0, 0, f.size.width, f.size.height))
         v.setWantsLayer_(True)
         w.setContentView_(v)

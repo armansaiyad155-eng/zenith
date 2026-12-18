@@ -1,5 +1,5 @@
-"""In-app web panel: a native WKWebView laid over Cash's window, so sites like X open inside Cash.
-Logins persist (WebKit's default data store for Cash). Gestures reach it through injected JS."""
+"""In-app web panel: a native WKWebView laid over Zenith's window, so sites like X open inside Zenith.
+Logins persist (WebKit's default data store for Zenith). Gestures reach it through injected JS."""
 import collections
 import json
 import urllib.parse
@@ -24,9 +24,9 @@ if(/(auto|scroll)/.test(s.overflowY)&&el.scrollHeight>el.clientHeight+4){el.scro
 el=el.parentElement}window.scrollBy({top:dy,behavior:'smooth'})})(%d,%d,%d)"""
 
 
-# Trackpad-style scrolling inside the page: Cash sends the hand's velocity ~30x a second and this runs its own
+# Trackpad-style scrolling inside the page: Zenith sends the hand's velocity ~30x a second and this runs its own
 # 60 fps loop, easing toward that velocity and gliding to a stop (momentum) when updates end.
-SCROLLV_JS = """(function(x,y,v){var S=window.__cashS;if(!S){S=window.__cashS={v:0,want:0,el:null,t:0,run:false,last:0};}
+SCROLLV_JS = """(function(x,y,v){var S=window.__zenithS;if(!S){S=window.__zenithS={v:0,want:0,el:null,t:0,run:false,last:0};}
 function pick(px,py){var el=document.elementFromPoint(px,py);while(el&&el!==document.body&&el!==document.documentElement){
 var cs=getComputedStyle(el);if(/(auto|scroll|overlay)/.test(cs.overflowY)&&el.scrollHeight>el.clientHeight+4)return el;el=el.parentElement}
 return document.scrollingElement||document.documentElement}
@@ -91,7 +91,7 @@ ACT_JS = r"""function(a){
 }"""
 
 
-class CashPanelDelegate(AppKit.NSObject):
+class ZenithPanelDelegate(AppKit.NSObject):
     # links that want a new window (target=_blank) open in the panel instead
     def webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_(self, wv, cfg, action, feats):
         wv.loadRequest_(action.request())
@@ -106,7 +106,7 @@ class Panel:
         self.cache = collections.OrderedDict()  # site -> parked WKWebView
         self.dot = None
         self.rect = None
-        self.delegate = CashPanelDelegate.alloc().init()
+        self.delegate = ZenithPanelDelegate.alloc().init()
 
     # all public methods are safe to call from any thread
     def open(self, url, rect):

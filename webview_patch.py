@@ -1,4 +1,4 @@
-"""Let Cash's own page (served from 127.0.0.1) use the camera and microphone inside pywebview's WKWebView.
+"""Let Zenith's own page (served from 127.0.0.1) use the camera and microphone inside pywebview's WKWebView.
 macOS still asks the user once per device through its own privacy prompt."""
 import objc
 

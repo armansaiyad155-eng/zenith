@@ -1,4 +1,4 @@
-// Hand tracking in a background worker: detection no longer blocks the thread that draws Cash,
+// Hand tracking in a background worker: detection no longer blocks the thread that draws Zenith,
 // so animations and the cursor stay at a steady 60 fps.
 importScripts('/web/vendor/vision_bundle.js');
 let hl = null;

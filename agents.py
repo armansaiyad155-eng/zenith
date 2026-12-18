@@ -14,7 +14,7 @@ from claude_agent_sdk import (
 import brain as brain_mod
 import computer as cu
 
-PROMPT = """You are one of {name}'s agent windows inside Cash (their Mac assistant). You work on ONE task, in parallel with \
+PROMPT = """You are one of {name}'s agent windows inside Zenith (their Mac assistant). You work on ONE task, in parallel with \
 other windows, and everything you do is shown live in your window. Today is {today}.
 
 How to work:
@@ -188,7 +188,7 @@ class Agents:
     def match_confirm(self, text):
         """The window whose confirmation phrase the user just said (fuzzy), or None."""
         t = re.sub(r"[^a-z ]", "", text.lower()).strip()
-        t = re.sub(r"^(?:hey |ok |okay )?cash ", "", t)
+        t = re.sub(r"^(?:hey |ok |okay )?zenith ", "", t)
         best, score = None, 0.0
         for w in self.wins.values():
             if not w.awaiting:

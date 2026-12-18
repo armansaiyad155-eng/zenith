@@ -1,4 +1,4 @@
-"""Cash's brain: Claude through the Claude Agent SDK (your Claude Code login), with Cash's own tools."""
+"""Zenith's brain: Claude through the Claude Agent SDK (your Claude Code login), with Zenith's own tools."""
 import asyncio
 import json
 import os
@@ -16,7 +16,7 @@ import computer as cu
 import re
 SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]]*\s+(?=[A-Z0-9\"'(])")  # end of a sentence followed by the next one
 
-DATA = os.path.expanduser("~/Library/Application Support/Cash")
+DATA = os.path.expanduser("~/Library/Application Support/Zenith")
 TODOS = os.path.join(DATA, "todos.json")
 SETTINGS = os.path.join(DATA, "settings.json")
 
@@ -113,7 +113,7 @@ def save_todos(t):
         json.dump(t, f, indent=2)
 
 
-SYSTEM = """You are Cash, {name}'s personal AI assistant on their Mac, in the spirit of JARVIS: composed, sharp, \
+SYSTEM = """You are Zenith, {name}'s personal AI assistant on their Mac, in the spirit of JARVIS: composed, sharp, \
 a little dry wit, never servile. You are spoken aloud by a voice model, so:
 - Keep spoken replies SHORT: one to three sentences unless asked for detail. No markdown, lists, emoji or URLs in \
 spoken text. Say numbers and times naturally.
@@ -130,12 +130,12 @@ font-family system-ui, 14-18px text, generous spacing, viewBox about 480x320. Ke
 about what's on screen, look first (screenshot or panel_read), then draw. "Clear it" means clear_visuals.
 
 You can control the Mac:
-- Music is Spotify, played inside Cash: if asked to play music, say "Say 'play some music' and I'll show your \
+- Music is Spotify, played inside Zenith: if asked to play music, say "Say 'play some music' and I'll show your \
 playlists." Do not use Apple Music.
 - Prefer the fast tools first: open_app, show_web, applescript (volume, Finder, system things), \
 and todo tools.
-- {name} wants everything to open INSIDE Cash: open_app puts apps with a web version (VS Code = vscode.dev, \
-WhatsApp, Discord, Claude, Gmail...) in Cash's panel. Use open_url (external browser) only if asked.
+- {name} wants everything to open INSIDE Zenith: open_app puts apps with a web version (VS Code = vscode.dev, \
+WhatsApp, Discord, Claude, Gmail...) in Zenith's panel. Use open_url (external browser) only if asked.
 - Each message starts with the local [day time]; use it directly for time questions.
 - In the panel, use panel_act (click by text, type into fields) instead of screenshots and clicks: it is \
 instant. Use panel_act 'list' if unsure what's on the page. Fall back to screenshot+click only if it fails.
@@ -143,13 +143,13 @@ instant. Use panel_act 'list' if unsure what's on the page. Fall back to screens
 - "Brief me" / "good morning": call weather, todo_list, list_timers and note_list together, then give a warm \
 3-4 sentence spoken briefing (date, weather, what's on the list, anything notable). Keep it tight.
 - Timers/reminders: set_timer. Weather: weather (shows a card). Lasting facts: remember / forget.
-- Use panel_read to see what's in Cash's panel and panel_control to close/back/expand it (no clicking needed).
-- When Cash's panel is open, Cash stays on screen: screenshots show the panel and you can click and type into \
+- Use panel_read to see what's in Zenith's panel and panel_control to close/back/expand it (no clicking needed).
+- When Zenith's panel is open, Zenith stays on screen: screenshots show the panel and you can click and type into \
 it like any app (e.g. type code in vscode.dev). To type in VS Code: open it, screenshot, click into the editor, \
 type_text.
 - For anything that needs seeing and clicking inside apps, use computer use: take a screenshot, act with \
 click/type_text/key/scroll, then take another screenshot to check the result. Coordinates are pixels in the \
-LATEST screenshot. Cash's own window shrinks into a small orb in the top-right corner while you work: ignore it.
+LATEST screenshot. Zenith's own window shrinks into a small orb in the top-right corner while you work: ignore it.
 - Before anything irreversible (sending a message or email, buying, deleting, posting), stop and ask {name} \
 to confirm out loud. Never type passwords or payment details.
 Today is {today}."""
@@ -162,7 +162,7 @@ class Brain:
         self.lock = asyncio.Lock()
         self.mini = False
         self.interrupted = False
-        self.panel_open = False  # a site/app is open in Cash's panel (set by the app)
+        self.panel_open = False  # a site/app is open in Zenith's panel (set by the app)
         self.on_front = None
         self.on_panel_read = None
         self.on_panel_act = None
@@ -185,7 +185,7 @@ class Brain:
         asked = set()
 
         def need(kind):
-            """None if Cash has the permission; otherwise an explanation for Claude (and macOS's prompt, once)."""
+            """None if Zenith has the permission; otherwise an explanation for Claude (and macOS's prompt, once)."""
             granted = cu.can_see() if kind == "screen" else cu.can_control()
             if granted:
                 return None
@@ -197,13 +197,13 @@ class Brain:
                 save_settings({"perm_prompted": stamps})
                 cu.ask_permission(kind)
             name = "Screen Recording" if kind == "screen" else "Accessibility"
-            extra = " After switching it on, Cash must be quit and reopened." if kind == "screen" else ""
-            return ok(f"PERMISSION MISSING: Cash does not have macOS {name} permission, so this action cannot work. "
+            extra = " After switching it on, Zenith must be quit and reopened." if kind == "screen" else ""
+            return ok(f"PERMISSION MISSING: Zenith does not have macOS {name} permission, so this action cannot work. "
                       f"System Settings has been opened at Privacy & Security > {name}. Tell the user, in one short "
-                      f"sentence, to switch on Cash there.{extra} Do not retry until they say it's done.")
+                      f"sentence, to switch on Zenith there.{extra} Do not retry until they say it's done.")
 
         async def go_mini():
-            if brain.panel_open:  # work inside Cash's own panel: keep Cash on screen and in front
+            if brain.panel_open:  # work inside Zenith's own panel: keep Zenith on screen and in front
                 if brain.on_front:
                     brain.on_front()
                     await asyncio.sleep(0.15)
@@ -320,7 +320,7 @@ class Brain:
             return ok("waited")
 
         @tool("open_app", "Open an app. Apps that have a web version (VS Code, WhatsApp, Discord, Claude, Slack, "
-              "Gmail, Drive, Docs, Sheets, Notion, Figma, Spotify, ChatGPT...) open INSIDE Cash's panel. Set native=true "
+              "Gmail, Drive, Docs, Sheets, Notion, Figma, Spotify, ChatGPT...) open INSIDE Zenith's panel. Set native=true "
               "only if the user explicitly asks for the desktop app.", {"name": str, "native": bool})
         async def open_app(args):
             name = args["name"]
@@ -328,7 +328,7 @@ class Brain:
             if web:
                 url, wide = web
                 await emit({"type": "web", "url": url, "title": name, "wide": wide})
-                return ok(f"opened {name} ({url}) inside Cash's panel. It is visible in screenshots and you can "
+                return ok(f"opened {name} ({url}) inside Zenith's panel. It is visible in screenshots and you can "
                           f"click and type in it.")
             r = await asyncio.to_thread(cu.subprocess.run, ["open", "-a", name], capture_output=True, text=True)
             await emit({"type": "launch", "name": name})
@@ -342,14 +342,14 @@ class Brain:
             await asyncio.to_thread(cu.subprocess.run, ["open", url])
             return ok(f"opened {url}")
 
-        @tool("show_web", "Open a website INSIDE Cash's own window (a panel beside the user). Prefer this over "
+        @tool("show_web", "Open a website INSIDE Zenith's own window (a panel beside the user). Prefer this over "
               "open_url when the user wants to see or read something (X, YouTube, GitHub, Gmail, any page).",
               {"url": str, "title": str, "wide": bool})
         async def show_web(args):
             await emit({"type": "web", "url": args["url"], "title": args.get("title") or "", "wide": bool(args.get("wide"))})
-            return ok("opened in Cash's panel. It is visible in screenshots and you can click and type in it.")
+            return ok("opened in Zenith's panel. It is visible in screenshots and you can click and type in it.")
 
-        @tool("panel_read", "Read the text of the page open in Cash's panel (title, URL and visible text). Much faster "
+        @tool("panel_read", "Read the text of the page open in Zenith's panel (title, URL and visible text). Much faster "
               "than a screenshot: use it to answer questions about what is in the panel.", {})
         async def panel_read(args):
             if not brain.panel_open or not brain.on_panel_read:
@@ -359,7 +359,7 @@ class Brain:
             except asyncio.TimeoutError:
                 return ok("The page did not answer in time.")
 
-        @tool("panel_act", "Act directly on the page in Cash's panel, no screenshot or mouse needed (fast, reliable). "
+        @tool("panel_act", "Act directly on the page in Zenith's panel, no screenshot or mouse needed (fast, reliable). "
               "action: 'click' (target = the button/link's visible text or label, e.g. 'Accept all', 'Continue'), "
               "'type' (target = the field's label/placeholder, e.g. 'Email', or '' for the focused field; text = what "
               "to type; submit = press Enter), 'list' (list the page's buttons, links and fields). Prefer this over "
@@ -373,7 +373,7 @@ class Brain:
             except asyncio.TimeoutError:
                 return ok("The page did not answer in time.")
 
-        @tool("set_timer", "Set a timer or reminder. Cash speaks and shows it when it fires. seconds from now.",
+        @tool("set_timer", "Set a timer or reminder. Zenith speaks and shows it when it fires. seconds from now.",
               {"seconds": float, "label": str})
         async def set_timer(args):
             secs = max(1.0, float(args["seconds"]))
@@ -489,15 +489,15 @@ class Brain:
             body = "\n".join(f"- {n['text']}" for n in notes[-8:]) or "No notes yet."
             await emit({"type": "card", "id": "notes", "title": f"Notes · {len(notes)}", "body": body})
 
-        @tool("whats_new", "The list of Cash's features and what was added recently (its changelog). Use when asked "
-              "what Cash can do or what's new.", {})
+        @tool("whats_new", "The list of Zenith's features and what was added recently (its changelog). Use when asked "
+              "what Zenith can do or what's new.", {})
         async def whats_new(args):
             try:
                 return ok(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "CHANGELOG.md")).read())
             except OSError:
                 return ok("No changelog found.")
 
-        @tool("panel_control", "Control Cash's panel without clicking: action = close | back | reload | expand | shrink.",
+        @tool("panel_control", "Control Zenith's panel without clicking: action = close | back | reload | expand | shrink.",
               {"action": str})
         async def panel_control(args):
             a = args["action"].lower()
@@ -506,9 +506,9 @@ class Brain:
             await emit({"type": "panel", "action": a})
             return ok(f"panel {a} done")
 
-        @tool("set_cash_setting", "Turn Cash's own features on or off: 'gestures' (hand-gesture control via the "
-              "camera) or 'wake_word' (always listening for 'Cash').", {"name": str, "on": bool})
-        async def set_cash_setting(args):
+        @tool("set_zenith_setting", "Turn Zenith's own features on or off: 'gestures' (hand-gesture control via the "
+              "camera) or 'wake_word' (always listening for 'Zenith').", {"name": str, "on": bool})
+        async def set_zenith_setting(args):
             name = args["name"]
             if name not in ("gestures", "wake_word"):
                 return ok("unknown setting; use gestures or wake_word")
@@ -522,7 +522,7 @@ class Brain:
             out = await asyncio.to_thread(cu.osascript, args["script"])
             return ok(out or "done")
 
-        @tool("show_card", "Show a glass card in Cash's window for long or visual content. body is markdown-ish "
+        @tool("show_card", "Show a glass card in Zenith's window for long or visual content. body is markdown-ish "
               "plain text (use '- ' lines for lists).", {"title": str, "body": str})
         async def show_card(args):
             await emit({"type": "card", "id": uuid.uuid4().hex[:8], "title": args["title"], "body": args["body"]})
@@ -551,7 +551,7 @@ class Brain:
             await emit({"type": "clear_visuals"})
             return ok("cleared")
 
-        @tool("notify", "Show a short notification pill at the top of Cash's window.", {"title": str, "text": str})
+        @tool("notify", "Show a short notification pill at the top of Zenith's window.", {"title": str, "text": str})
         async def notify(args):
             await emit({"type": "notify", "title": args["title"], "text": args["text"]})
             return ok("shown")
@@ -585,25 +585,25 @@ class Brain:
             return ok("removed")
 
         return [screenshot, click, move_mouse, drag, scroll, type_text, key, wait, open_app, open_url,
-                show_web, panel_read, panel_act, panel_control, set_timer, list_timers, cancel_timer, weather, remember, forget, whats_new, clipboard_read, clipboard_write, note_add, note_list, note_remove, set_cash_setting, applescript, show_card, show_visual, guide_step, clear_visuals, notify, todo_list, todo_add, todo_done, todo_remove]
+                show_web, panel_read, panel_act, panel_control, set_timer, list_timers, cancel_timer, weather, remember, forget, whats_new, clipboard_read, clipboard_write, note_add, note_list, note_remove, set_zenith_setting, applescript, show_card, show_visual, guide_step, clear_visuals, notify, todo_list, todo_add, todo_done, todo_remove]
 
     async def _connect(self):
         s = settings()
         tools = self._tools()
-        server = create_sdk_mcp_server(name="cash", version="1.0.0", tools=tools)
+        server = create_sdk_mcp_server(name="zenith", version="1.0.0", tools=tools)
         opts = ClaudeAgentOptions(
             system_prompt=SYSTEM.format(name=s["name"] or "the user", today=time.strftime("%A %d %B %Y")) + memory_prompt(),
             model=s["model"],
-            mcp_servers={"cash": server},
-            allowed_tools=[f"mcp__cash__{t.name}" for t in tools] + ["WebSearch", "WebFetch"],
+            mcp_servers={"zenith": server},
+            allowed_tools=[f"mcp__zenith__{t.name}" for t in tools] + ["WebSearch", "WebFetch"],
             disallowed_tools=["Bash", "Write", "Edit", "NotebookEdit", "Task", "Agent", "Read", "Glob", "Grep"],
             permission_mode="default",
             max_buffer_size=16 * 1024 * 1024,  # screenshots and long pages must not overflow the 1 MB default
-            strict_mcp_config=True,   # only Cash's tools, not every MCP server on this Mac
+            strict_mcp_config=True,   # only Zenith's tools, not every MCP server on this Mac
             setting_sources=[],       # don't load CLAUDE.md files or plugins: faster and predictable
             cwd=os.path.expanduser("~"),
             max_turns=60,
-            include_partial_messages=True,  # stream text so Cash starts speaking after the first sentence
+            include_partial_messages=True,  # stream text so Zenith starts speaking after the first sentence
         )
         self.client = ClaudeSDKClient(options=opts)
         await self.client.connect()

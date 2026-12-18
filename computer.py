@@ -1,4 +1,4 @@
-"""Computer use for Cash: screenshots, mouse and keyboard through macOS Quartz events."""
+"""Computer use for Zenith: screenshots, mouse and keyboard through macOS Quartz events."""
 import base64
 import io
 import subprocess

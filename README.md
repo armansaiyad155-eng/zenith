@@ -1,21 +1,21 @@
-# Cash
+# Zenith
 
 A JARVIS-style assistant for macOS that you control with your voice and your hand.
 
-Cash opens as its own window. Your webcam feed fills the background, and your fingertip becomes the cursor. Apps sit on glass rails, answers arrive as floating cards, and Claude does the thinking. It can also see and operate your Mac.
+Zenith opens as its own window. Your webcam feed fills the background, and your fingertip becomes the cursor. Apps sit on glass rails, answers arrive as floating cards, and Claude does the thinking. It can also see and operate your Mac.
 
-<!-- Add a demo GIF or video here: ![Cash demo](assets/demo.gif) -->
+<!-- Add a demo GIF or video here: ![Zenith demo](assets/demo.gif) -->
 
 ## What it does
 
 - **Hand control:** point to move the cursor, pinch to click, and raise two fingers to scroll. Hold an open palm to talk, and hold a fist to stop. Swipe to fling cards away, or pinch with both hands and pull them apart to open a new agent window. Hand tracking runs on the GPU at 60 fps with MediaPipe.
-- **Voice:** say "Cash…" to wake it. Speech is recognised on your Mac by Apple's on-device speech engine, with Whisper base.en as a fallback. Cash replies in a local Kokoro voice (82M parameters, well under 1 GB).
+- **Voice:** say "Zenith…" to wake it. Speech is recognised on your Mac by Apple's on-device speech engine, with Whisper base.en as a fallback. Zenith replies in a local Kokoro voice (82M parameters, well under 1 GB).
 - **Claude brain:** built on the Claude Agent SDK, with tools for screenshots, clicking, typing, AppleScript, timers, notes, to-dos, weather and memory.
-- **Everything inside Cash:** WhatsApp, X, YouTube, Gmail, GitHub, VS Code (vscode.dev), Discord, Notion and more open in a side panel, and you stay logged in.
-- **Spotify player:** "play some music" lets you pick one of your playlists. The card shows the cover and controls, plus a song list you can scroll. Music pauses while you talk to Cash.
-- **Agent windows:** hand off several tasks at once. Cash never sends, posts or buys anything without your spoken confirmation.
+- **Everything inside Zenith:** WhatsApp, X, YouTube, Gmail, GitHub, VS Code (vscode.dev), Discord, Notion and more open in a side panel, and you stay logged in.
+- **Spotify player:** "play some music" lets you pick one of your playlists. The card shows the cover and controls, plus a song list you can scroll. Music pauses while you talk to Zenith.
+- **Agent windows:** hand off several tasks at once. Zenith never sends, posts or buys anything without your spoken confirmation.
 - **Show me how:** a glowing ring on the real screen points at what to click next.
-- **Drawn explanations:** diagrams and charts appear as glowing cards while Cash explains.
+- **Drawn explanations:** diagrams and charts appear as glowing cards while Zenith explains.
 - **Instant commands:** common requests like "open YouTube", "next song" or "scroll down" skip the LLM entirely.
 
 ## Requirements
@@ -28,12 +28,12 @@ Cash opens as its own window. Your webcam feed fills the background, and your fi
 ## Install
 
 ```bash
-git clone https://github.com/armansaiyad155-eng/cash.git
-cd cash
+git clone https://github.com/armansaiyad155-eng/zenith.git
+cd zenith
 ./setup.sh
 ```
 
-The setup script creates a Python environment in `~/Library/Application Support/Cash`, downloads the voice and hand models (about 220 MB), builds the speech helper and installs `/Applications/Cash.app`. Open Cash and allow Camera, Microphone, Screen Recording and Accessibility.
+The setup script creates a Python environment in `~/Library/Application Support/Zenith`, downloads the voice and hand models (about 220 MB), builds the speech helper and installs `/Applications/Zenith.app`. Open Zenith and allow Camera, Microphone, Screen Recording and Accessibility.
 
 After you change the code, run `./build.sh` to redeploy it. The app bundle is only rebuilt when the launcher changes, so macOS keeps your permissions.
 
@@ -49,7 +49,7 @@ After you change the code, run `./build.sh` to redeploy it. The app bundle is on
 | On-screen pointer | `overlay.py` |
 | UI and hand tracking | `web/` |
 
-Settings live in `~/Library/Application Support/Cash/settings.json`: your name, the Claude model, the voice, gestures and the wake word.
+Settings live in `~/Library/Application Support/Zenith/settings.json`: your name, the Claude model, the voice, gestures and the wake word.
 
 ## Privacy
 

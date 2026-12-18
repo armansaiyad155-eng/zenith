@@ -1,4 +1,4 @@
-"""Local voice for Cash: Kokoro-82M (int8 ONNX) speaks, Whisper base.en listens. Both run on-device."""
+"""Local voice for Zenith: Kokoro-82M (int8 ONNX) speaks, Whisper base.en listens. Both run on-device."""
 import base64
 import io
 import os
@@ -8,7 +8,7 @@ import threading
 import numpy as np
 import soundfile as sf
 
-MODELS = os.path.expanduser("~/Library/Application Support/Cash/models")
+MODELS = os.path.expanduser("~/Library/Application Support/Zenith/models")
 
 _tts = None
 _stt = None
@@ -100,7 +100,7 @@ def speak(text, voice="bm_george", speed=1.08):
 
 from stt_apple import NAME as _NAME  # noqa: E402
 
-PROMPT_WORDS = ((f"Hey Cash, I'm {_NAME}. " if _NAME else "Hey Cash. ") + "Open WhatsApp, YouTube, Gmail, GitHub, ChatGPT, Claude, VS Code, Spotify, "
+PROMPT_WORDS = ((f"Hey Zenith, I'm {_NAME}. " if _NAME else "Hey Zenith. ") + "Open WhatsApp, YouTube, Gmail, GitHub, ChatGPT, Claude, VS Code, Spotify, "
                 "X, Discord, Google Drive, Notion. Close the panel. Scroll down. Send those out.")
 
 
@@ -128,5 +128,5 @@ def transcribe(wav_bytes):
         audio = np.interp(np.linspace(0, len(audio), n, endpoint=False), np.arange(len(audio)), audio)
         audio = audio.astype(np.float32)
     segs, _ = stt().transcribe(audio, language="en", beam_size=1, vad_filter=True,
-                               initial_prompt="Cash, open Safari, Claude, Spotify, YouTube, GitHub.")
+                               initial_prompt="Zenith, open Safari, Claude, Spotify, YouTube, GitHub.")
     return " ".join(s.text.strip() for s in segs).strip()

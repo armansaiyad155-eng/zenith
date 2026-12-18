@@ -1,4 +1,4 @@
-// Cash UI: webcam + hand gestures (MediaPipe), voice in/out, glass cards, Claude over a websocket.
+// Zenith UI: webcam + hand gestures (MediaPipe), voice in/out, glass cards, Claude over a websocket.
 import { FilesetResolver, HandLandmarker } from '/web/vendor/vision_bundle.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -83,7 +83,7 @@ function showCard(title, body, id) {
     html += ln.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>') + '\n';
   }
   if (inList) html += '</ul>';
-  makeCard(col, 'light reply', `<div class="eyebrow">Cash</div><h3>${esc(title)}</h3><div class="body">${html.trim()}</div>`, id ? 'c-' + id : undefined);
+  makeCard(col, 'light reply', `<div class="eyebrow">Zenith</div><h3>${esc(title)}</h3><div class="body">${html.trim()}</div>`, id ? 'c-' + id : undefined);
 }
 
 // A picture Claude drew (SVG) in a glowing card. Rendered in a sandboxed frame: no scripts can run.
@@ -197,7 +197,7 @@ function spawnAgentWin(id, r, listening) {
   c.id = id;
   Object.assign(c.style, { position: 'fixed', left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
   c.innerHTML = `<div class="grab"></div><div class="x" data-hit="x">✕</div>
-    <div class="aw-head"><span class="aw-logo">✳</span><b class="aw-title">Cash</b><b class="aw-mic" data-hit="btn" title="Talk to this window">🎙</b></div>
+    <div class="aw-head"><span class="aw-logo">✳</span><b class="aw-title">Zenith</b><b class="aw-mic" data-hit="btn" title="Talk to this window">🎙</b></div>
     <div class="aw-orb"><i></i></div>
     <div class="aw-task"></div>
     <div class="aw-prog"><span class="aw-label">Listening…</span><i class="aw-bar"><b></b></i></div>
@@ -337,7 +337,7 @@ async function renderToday() {
   c.querySelector('.eyebrow').textContent = d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
   c.querySelector('h3').textContent = `Today · ${left} left`;
   const list = c.querySelector('.list');
-  list.innerHTML = todos.length ? '' : '<div class="empty">Nothing yet. Try: “Cash, remind me to finish the deck.”</div>';
+  list.innerHTML = todos.length ? '' : '<div class="empty">Nothing yet. Try: “Zenith, remind me to finish the deck.”</div>';
   for (const t of todos) {
     const r = document.createElement('div');
     r.className = 'todo' + (t.done ? ' done' : '');
@@ -514,7 +514,7 @@ function connect() {
       case 'todos': if (!document.getElementById('today')) toggleToday(); else renderToday(); break;
       case 'launch': notify('Opening', m.name); break;
       case 'mini': document.body.classList.toggle('mini', m.on); break;
-      case 'error': caption(`<span class="you">${esc(m.text)}</span>`); notify('Cash hit a snag', m.text.slice(0, 120)); break;
+      case 'error': caption(`<span class="you">${esc(m.text)}</span>`); notify('Zenith hit a snag', m.text.slice(0, 120)); break;
       case 'done': claudeBusy = false; settle(); break;
       case 'settings': applyToggles(m.settings); break;
       case 'wake': setStatus('YES?'); caption('<span class="you">Yes?</span>', 4000); break;
@@ -535,7 +535,7 @@ $('miniStop').onclick = stopAll;
 function listen(manual = false) { wsSend({ type: 'listen', manual }); }
 function finishListen() { wsSend({ type: 'listen_end' }); }
 
-// ---------------- web panel: sites open INSIDE Cash (a native WebKit view laid over this card) ----------------
+// ---------------- web panel: sites open INSIDE Zenith (a native WebKit view laid over this card) ----------------
 let web = null; // { card, url, rect }
 function webRect() {
   const b = web.card.querySelector('.web-body').getBoundingClientRect();
@@ -659,7 +659,7 @@ let handSeen = false;
 })();
 let scrolling = false, scrollOn = 0, scrollOff = 0, scrollPrev = null, scrollEl = null;
 const fsy = new OneEuro(1.0, 0.02);
-// the same feel for Cash's own cards: a local 60 fps scroller with momentum
+// the same feel for Zenith's own cards: a local 60 fps scroller with momentum
 const localS = { v: 0, want: 0, t: 0, run: false, last: 0, el: null };
 function scrollVel(v, release) {
   if (inWeb(P.x, P.y)) { wsSend({ type: 'panel_scrollv', x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y), v: Math.round(release ? localS.want : v) }); if (!release) localS.want = v; return; }
@@ -701,7 +701,7 @@ async function initCamera() {
     report('camera:', e && e.name, e && e.message, 'mediaDevices=', !!navigator.mediaDevices, 'secure=', isSecureContext);
     // busy (still held by a closing app, or another app): keep trying quietly for 2 minutes
     if (!(e && e.name === 'NotAllowedError') && (initCamera.tries = (initCamera.tries || 0) + 1) < 24) { setTimeout(initCamera, 5000); return; }
-    notify('Camera blocked', 'Allow Cash in System Settings → Privacy → Camera.');
+    notify('Camera blocked', 'Allow Zenith in System Settings → Privacy → Camera.');
     return;
   }
   report('camera ok', $('cam').videoWidth, 'x', $('cam').videoHeight);
@@ -908,7 +908,7 @@ function handleHand(lm, keepDraw) {
   }
 }
 
-// ---------------- toggles: gestures on/off, "Cash" wake word on/off (saved) ----------------
+// ---------------- toggles: gestures on/off, "Zenith" wake word on/off (saved) ----------------
 let gesturesOn = true;
 function applyToggles(s) {
   gesturesOn = s.gestures !== false;
@@ -920,7 +920,7 @@ function applyToggles(s) {
 async function saveSetting(k, v) {
   const s = await (await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ [k]: v }) })).json();
   applyToggles(s);
-  notify(k === 'gestures' ? 'Hand gestures' : 'Wake word “Cash”', v ? 'On' : 'Off');
+  notify(k === 'gestures' ? 'Hand gestures' : 'Wake word “Zenith”', v ? 'On' : 'Off');
 }
 $('tgGest').onclick = () => saveSetting('gestures', !$('tgGest').classList.contains('on'));
 $('tgWake').onclick = () => saveSetting('wake_word', !$('tgWake').classList.contains('on'));
@@ -933,5 +933,5 @@ initCamera();
 setTimeout(async () => {
   const s = await (await fetch('/api/settings')).json();
   applyToggles(s);
-  notify('Cash', `Good to see you, ${s.name}. Say “Cash”, hold up your palm, or press space to talk.`);
+  notify('Zenith', `Good to see you, ${s.name}. Say “Zenith”, hold up your palm, or press space to talk.`);
 }, 900);

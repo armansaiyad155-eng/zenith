@@ -1,4 +1,4 @@
-// cash-stt: Apple's on-device speech recognition (SpeechAnalyzer, macOS 26+) for Cash.
+// zenith-stt: Apple's on-device speech recognition (SpeechAnalyzer, macOS 26+) for Zenith.
 // Protocol (stdin): "BEGIN\n" | "AUDIO <bytes>\n" + float32 mono 16 kHz samples | "END\n" | "CANCEL\n"
 // Output (stdout, one JSON per line): {"ready":..}, {"partial":".."}, {"final":".."}, {"error":".."}
 import AVFoundation

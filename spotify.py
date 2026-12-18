@@ -1,5 +1,5 @@
-"""Spotify inside Cash: the Spotify web player runs in a hidden WebKit view (logged in with your account,
-sharing the panel's cookies). Cash reads your playlists from it, plays them and drives the player card."""
+"""Spotify inside Zenith: the Spotify web player runs in a hidden WebKit view (logged in with your account,
+sharing the panel's cookies). Zenith reads your playlists from it, plays them and drives the player card."""
 import asyncio
 import json
 import re
@@ -9,7 +9,7 @@ import Foundation
 import WebKit
 from PyObjCTools import AppHelper
 
-from panel import UA, CashPanelDelegate
+from panel import UA, ZenithPanelDelegate
 
 HOME = "https://open.spotify.com/"
 
@@ -118,7 +118,7 @@ class Spotify:
     def __init__(self, host_getter):
         self.host_getter = host_getter
         self.view = None
-        self.delegate = CashPanelDelegate.alloc().init()
+        self.delegate = ZenithPanelDelegate.alloc().init()
         self.playlists = []
 
     # -- main-thread helpers --
@@ -131,7 +131,7 @@ class Spotify:
         cfg = WebKit.WKWebViewConfiguration.alloc().init()
         cfg.setWebsiteDataStore_(WebKit.WKWebsiteDataStore.defaultDataStore())
         try:
-            cfg.setMediaTypesRequiringUserActionForPlayback_(0)  # let Cash start playback without a click
+            cfg.setMediaTypesRequiringUserActionForPlayback_(0)  # let Zenith start playback without a click
         except Exception:
             pass
         v = WebKit.WKWebView.alloc().initWithFrame_configuration_(Foundation.NSMakeRect(0, 0, 1100, 760), cfg)

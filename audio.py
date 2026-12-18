@@ -1,4 +1,4 @@
-"""Native audio for Cash: microphone capture with voice-activity detection, and speech playback.
+"""Native audio for Zenith: microphone capture with voice-activity detection, and speech playback.
 Runs in Python (not the web page), so WebKit's autoplay and gesture rules can't silence it."""
 import threading
 import time
