@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cash</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/web/cash.css">
+</head>
+<body>
+<video id="cam" autoplay playsinline muted></video>
+<div id="vignette"></div>
+
+<!-- side rails -->
+<div class="rail left" id="railL"></div>
+<div class="rail right" id="railR"></div>
+
+<!-- cards -->
+<div class="col left" id="colL"></div>
+<div class="col right" id="colR"></div>
+
+<!-- notification pill -->
+<div id="pill" class="glass dark"><div class="pill-icon" id="pillIcon">C</div><div><div class="pill-title" id="pillTitle"></div><div class="pill-text" id="pillText"></div></div></div>
+
+<!-- launch zoom -->
+<div id="launch"><img id="launchImg" alt=""></div>
+
+<!-- bottom: caption, status, wave -->
+<div id="bottom">
+  <div id="caption"></div>
+  <div id="status" data-hit="orb">READY</div>
+  <canvas id="wave" width="900" height="120" data-hit="orb"></canvas>
+  <div id="dots"><i></i><i></i><i></i><i></i></div>
+</div>
+
+<!-- typed input -->
+<form id="ask" class="glass dark"><input id="askIn" placeholder="Ask Cash…  (Enter to send, Esc to close)" autocomplete="off"></form>
+
+<!-- mini orb (while Claude drives the computer) -->
+<div id="mini"><canvas id="miniWave" width="240" height="60"></canvas><div id="miniText">WORKING</div><button id="miniStop" data-hit="stop">■</button></div>
+
+<!-- finger cursor -->
+<div id="cursor"><div id="ring"></div></div>
+<div id="hint"></div>
+<div id="toggles" class="glass dark">
+  <div class="tg" id="tgGest" data-hit="btn"><span class="sw"></span><span>✋ Gestures</span></div>
+  <div class="tg" id="tgWake" data-hit="btn"><span class="sw"></span><span>🎙 “Cash”</span></div>
+</div>
+
+<script type="module" src="/web/cash.js"></script>
+</body>
+</html>

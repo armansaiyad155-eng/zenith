@@ -1,0 +1,284 @@
+"""In-app web panel: a native WKWebView laid over Cash's window, so sites like X open inside Cash.
+Logins persist (WebKit's default data store for Cash). Gestures reach it through injected JS."""
+import collections
+import json
+import urllib.parse
+
+import AppKit
+import Foundation
+import objc
+import WebKit
+from PyObjCTools import AppHelper
+
+UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+      "(KHTML, like Gecko) Version/18.0 Safari/605.1.15")
+
+CLICK_JS = """(function(x,y){var el=document.elementFromPoint(x,y);if(!el)return '';
+var o={bubbles:true,cancelable:true,composed:true,clientX:x,clientY:y,view:window,button:0,pointerType:'mouse',isPrimary:true};
+['pointerdown','mousedown','pointerup','mouseup'].forEach(function(t){try{el.dispatchEvent(new (t[0]=='p'?PointerEvent:MouseEvent)(t,o))}catch(e){}});
+if(el.focus)try{el.focus()}catch(e){}; el.click(); return el.tagName;})(%d,%d)"""
+
+SCROLL_JS = """(function(x,y,dy){var el=document.elementFromPoint(x,y);
+while(el&&el!==document.body&&el!==document.documentElement){var s=getComputedStyle(el);
+if(/(auto|scroll)/.test(s.overflowY)&&el.scrollHeight>el.clientHeight+4){el.scrollBy({top:dy,behavior:'smooth'});return}
+el=el.parentElement}window.scrollBy({top:dy,behavior:'smooth'})})(%d,%d,%d)"""
+
+
+# Trackpad-style scrolling inside the page: Cash sends the hand's velocity ~30x a second and this runs its own
+# 60 fps loop, easing toward that velocity and gliding to a stop (momentum) when updates end.
+SCROLLV_JS = """(function(x,y,v){var S=window.__cashS;if(!S){S=window.__cashS={v:0,want:0,el:null,t:0,run:false,last:0};}
+function pick(px,py){var el=document.elementFromPoint(px,py);while(el&&el!==document.body&&el!==document.documentElement){
+var cs=getComputedStyle(el);if(/(auto|scroll|overlay)/.test(cs.overflowY)&&el.scrollHeight>el.clientHeight+4)return el;el=el.parentElement}
+return document.scrollingElement||document.documentElement}
+if(x>=0&&(!S.el||!S.run))S.el=pick(x,y);S.want=v;S.t=performance.now();
+if(S.run)return;S.run=true;S.last=performance.now();
+function step(now){var dt=Math.min(0.05,(now-S.last)/1000);S.last=now;
+if(now-S.t<90){S.v+=(S.want-S.v)*0.35}else{S.v*=Math.pow(0.06,dt)}
+if(Math.abs(S.v)<8){S.v=0;S.run=false;return}
+var el=S.el||document.scrollingElement;el.scrollTop+=S.v*dt;requestAnimationFrame(step)}
+requestAnimationFrame(step)})(%d,%d,%d)"""
+
+
+ACT_JS = r"""function(a){
+  const norm = s => (s||'').replace(/\s+/g,' ').trim().toLowerCase();
+  const want = norm(a.target);
+  const vis = el => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+    return r.width > 1 && r.height > 1 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+  const label = el => norm([el.innerText, el.value, el.getAttribute('aria-label'), el.getAttribute('placeholder'),
+    el.getAttribute('title'), el.getAttribute('name'), el.id,
+    el.labels && el.labels[0] && el.labels[0].innerText].filter(Boolean).join(' | '));
+  const all = sel => { let out = []; const walk = root => { root.querySelectorAll(sel).forEach(e => out.push(e));
+    root.querySelectorAll('*').forEach(e => e.shadowRoot && walk(e.shadowRoot)); }; walk(document);
+    document.querySelectorAll('iframe').forEach(f => { try { walk(f.contentDocument); } catch (e) {} }); return out.filter(vis); };
+  const best = (els) => { if (!want) return els[0]; let m = els.filter(e => label(e) === want);
+    if (!m.length) m = els.filter(e => label(e).startsWith(want)); if (!m.length) m = els.filter(e => label(e).includes(want));
+    m.sort((x, y) => label(x).length - label(y).length); return m[0]; };
+  if (a.action === 'click') {
+    const el = best(all('button,a,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],input[type=submit],input[type=button],input[type=checkbox],label,summary,[onclick],[tabindex]'));
+    if (!el) return 'NOT FOUND: no clickable element matching "' + a.target + '"';
+    el.scrollIntoView({block: 'center'});
+    const r = el.getBoundingClientRect(), o = {bubbles: true, cancelable: true, view: window, clientX: r.x + r.width/2, clientY: r.y + r.height/2};
+    ['pointerdown','mousedown','pointerup','mouseup'].forEach(t => el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, o)));
+    el.click();
+    return 'clicked: ' + label(el).slice(0, 80);
+  }
+  if (a.action === 'type') {
+    const fields = all('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]),textarea,[contenteditable=true],[contenteditable=""],[role=textbox]');
+    let el = want ? best(fields) : (document.activeElement && fields.includes(document.activeElement) ? document.activeElement : fields[0]);
+    if (!el) return 'NOT FOUND: no text field matching "' + a.target + '"';
+    el.scrollIntoView({block: 'center'}); el.focus();
+    if (el.isContentEditable) {
+      document.execCommand('selectAll', false); document.execCommand('insertText', false, a.text);
+    } else {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, a.text);
+      el.dispatchEvent(new InputEvent('input', {bubbles: true, data: a.text, inputType: 'insertText'}));
+      el.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+    if (a.submit) {
+      const k = {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true};
+      el.dispatchEvent(new KeyboardEvent('keydown', k)); el.dispatchEvent(new KeyboardEvent('keypress', k)); el.dispatchEvent(new KeyboardEvent('keyup', k));
+      if (el.form) { el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); }
+    }
+    return 'typed into: ' + label(el).slice(0, 80) + (a.submit ? ' (submitted)' : '');
+  }
+  if (a.action === 'list') {
+    const items = all('button,a,[role=button],input,textarea,select,[contenteditable=true]').slice(0, 120)
+      .map(e => e.tagName.toLowerCase() + ': ' + label(e).slice(0, 60)).filter(x => !x.endsWith(': '));
+    return items.join('\n');
+  }
+  return 'unknown action';
+}"""
+
+
+class CashPanelDelegate(AppKit.NSObject):
+    # links that want a new window (target=_blank) open in the panel instead
+    def webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_(self, wv, cfg, action, feats):
+        wv.loadRequest_(action.request())
+        return None
+
+
+class Panel:
+    def __init__(self, host_getter):
+        self.host_getter = host_getter  # returns the main WKWebView to attach to
+        self.view = None
+        self.view_site = None
+        self.cache = collections.OrderedDict()  # site -> parked WKWebView
+        self.dot = None
+        self.rect = None
+        self.delegate = CashPanelDelegate.alloc().init()
+
+    # all public methods are safe to call from any thread
+    def open(self, url, rect):
+        AppHelper.callAfter(self._open, url, rect)
+
+    def set_rect(self, rect):
+        AppHelper.callAfter(self._set_rect, rect)
+
+    def close(self):
+        AppHelper.callAfter(self._close)
+
+    def hide(self, hidden):
+        AppHelper.callAfter(self._hide, hidden)
+
+    def back(self):
+        AppHelper.callAfter(lambda: self.view and self.view.goBack())
+
+    def reload(self):
+        AppHelper.callAfter(lambda: self.view and self.view.reload())
+
+    def click(self, x, y):
+        AppHelper.callAfter(self._js, CLICK_JS % (int(x), int(y)))
+
+    def scroll(self, x, y, dy):
+        AppHelper.callAfter(self._js, SCROLL_JS % (int(x), int(y), int(dy)))
+
+    def scroll_v(self, x, y, v):
+        AppHelper.callAfter(self._js, SCROLLV_JS % (int(x), int(y), int(v)))
+
+    def read(self, loop, max_chars=6000):
+        """Visible text of the page in the panel (title, URL, text). Returns an asyncio future."""
+        js = ("(function(){var t=document.body?document.body.innerText:'';"
+              "return JSON.stringify({title:document.title,url:location.href,text:t.slice(0,%d)})})()" % max_chars)
+        return self.run_js(loop, js)
+
+    def act(self, loop, action, target="", text="", submit=False):
+        """Click an element by its visible text, or type into a field, directly in the page (no mouse needed)."""
+        args = json.dumps({"action": action, "target": target, "text": text, "submit": submit})
+        return self.run_js(loop, "(" + ACT_JS + ")(" + args + ")")
+
+    def run_js(self, loop, js):
+        fut = loop.create_future()
+
+        def done(result, error):
+            val = str(result) if result is not None else json.dumps({"error": str(error)})
+            loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(val))
+
+        def go():
+            if self.view is None:
+                loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(json.dumps({"error": "no panel open"})))
+            else:
+                self.view.evaluateJavaScript_completionHandler_(js, done)
+        AppHelper.callAfter(go)
+        return fut
+
+    def cursor(self, x, y, on, pinch=False):
+        AppHelper.callAfter(self._cursor, x, y, on, pinch)
+
+    # ---- main thread ----
+    def _frame(self, r):
+        """Page (CSS px, top-left origin) -> a frame in the window's content view."""
+        host = self.host_getter()
+        rect = Foundation.NSMakeRect(r["x"], r["y"], r["w"], r["h"])
+        if host is None:
+            return rect
+        return host.convertRect_toView_(rect, host.window().contentView())
+
+    def _container(self):
+        host = self.host_getter()
+        return host.window().contentView() if host is not None else None
+
+    def _make_view(self, rect, host):
+        cfg = WebKit.WKWebViewConfiguration.alloc().init()
+        cfg.setWebsiteDataStore_(WebKit.WKWebsiteDataStore.defaultDataStore())
+        v = WebKit.WKWebView.alloc().initWithFrame_configuration_(self._frame(rect), cfg)
+        v.setCustomUserAgent_(UA)
+        v.setUIDelegate_(self.delegate)
+        v.setAllowsBackForwardNavigationGestures_(True)
+        v.setWantsLayer_(True)
+        v.layer().setCornerRadius_(16.0)
+        v.layer().setMasksToBounds_(True)
+        # NOT inside the page's WKWebView: subviews there break how WebKit draws the camera video
+        self._container().addSubview_positioned_relativeTo_(v, AppKit.NSWindowAbove, host)
+        return v
+
+    def _ensure_dot(self):
+        if self.dot is not None:
+            self.dot.removeFromSuperview()
+        else:
+            d = AppKit.NSView.alloc().initWithFrame_(Foundation.NSMakeRect(0, 0, 16, 16))
+            d.setWantsLayer_(True)
+            d.layer().setBackgroundColor_(AppKit.NSColor.whiteColor().CGColor())
+            d.layer().setCornerRadius_(8.0)
+            d.layer().setShadowColor_(AppKit.NSColor.whiteColor().CGColor())
+            d.layer().setShadowOpacity_(0.9)
+            d.layer().setShadowRadius_(8.0)
+            d.layer().setBorderColor_(AppKit.NSColor.colorWithWhite_alpha_(0, 0.25).CGColor())
+            d.layer().setBorderWidth_(1.0)
+            self.dot = d
+        self.dot.setHidden_(True)
+        self._container().addSubview_positioned_relativeTo_(self.dot, AppKit.NSWindowAbove, self.view)
+
+    def _open(self, url, rect):
+        host = self.host_getter()
+        if host is None:
+            return
+        self.rect = rect
+        url = url if url.startswith(("http://", "https://")) else "https://" + url
+        site = urllib.parse.urlsplit(url).netloc.lower().removeprefix("www.")
+        if self.view is not None and self.view_site != site:
+            self._park()
+        cached = self.cache.pop(site, None)
+        if cached is not None:  # reopened a recent site: show it as you left it, instantly
+            self.view = cached
+            self.view.setFrame_(self._frame(rect))
+            self.view.setHidden_(False)
+            path = urllib.parse.urlsplit(url).path.strip("/")
+            if path:  # a specific page was asked for (e.g. a Gmail draft link): go there
+                self.view.loadRequest_(Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(url)))
+        elif self.view is not None and self.view_site == site:
+            self.view.setFrame_(self._frame(rect))
+            self.view.setHidden_(False)
+            self.view.loadRequest_(Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(url)))
+        else:
+            self.view = self._make_view(rect, host)
+            self.view.loadRequest_(Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(url)))
+        self.view_site = site
+        self._ensure_dot()
+        print("panel open", url, "(cached)" if cached is not None else "", flush=True)
+
+    def _park(self):
+        """Hide the current site but keep it alive (logged in, scrolled, mid-chat) for an instant reopen."""
+        v, site = self.view, self.view_site
+        self.view = None
+        if v is None:
+            return
+        v.evaluateJavaScript_completionHandler_(
+            "document.querySelectorAll('video,audio').forEach(function(m){try{m.pause()}catch(e){}})", None)
+        v.setHidden_(True)
+        self.cache[site] = v
+        while len(self.cache) > 3:  # keep the 3 most recent; drop the oldest
+            _, old = self.cache.popitem(last=False)
+            old.removeFromSuperview()
+
+    def _set_rect(self, rect):
+        self.rect = rect
+        if self.view is not None:
+            self.view.setFrame_(self._frame(rect))
+
+    def _close(self):
+        self._park()
+        if self.dot is not None:
+            self.dot.setHidden_(True)
+        self.rect = None
+
+    def _hide(self, hidden):
+        if self.view is not None:
+            self.view.setHidden_(hidden)
+        if self.dot is not None and hidden:
+            self.dot.setHidden_(True)
+
+    def _js(self, code):
+        if self.view is not None:
+            self.view.evaluateJavaScript_completionHandler_(code, None)
+
+    def _cursor(self, x, y, on, pinch):
+        if self.dot is None or self.rect is None:
+            return
+        if not on:
+            self.dot.setHidden_(True)
+            return
+        s = 10.0 if pinch else 16.0
+        self.dot.setFrame_(self._frame({"x": self.rect["x"] + x - s / 2, "y": self.rect["y"] + y - s / 2, "w": s, "h": s}))
+        self.dot.layer().setCornerRadius_(s / 2)
+        self.dot.setHidden_(False)

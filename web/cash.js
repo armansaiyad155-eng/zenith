@@ -1,0 +1,937 @@
+// Cash UI: webcam + hand gestures (MediaPipe), voice in/out, glass cards, Claude over a websocket.
+import { FilesetResolver, HandLandmarker } from '/web/vendor/vision_bundle.mjs';
+
+const $ = (id) => document.getElementById(id);
+const report = (...a) => fetch('/api/log', { method: 'POST', body: a.map(String).join(' ') }).catch(() => {});
+addEventListener('error', (e) => report('js error:', e.message, e.filename, e.lineno));
+addEventListener('unhandledrejection', (e) => report('js rejection:', e.reason && (e.reason.stack || e.reason)));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------------- apps on the rails ----------------
+const LEFT = [
+  { name: 'X', icon: 'x', url: 'https://x.com' },
+  { name: 'ChatGPT', icon: 'chatgpt', url: 'https://chatgpt.com' },
+  { name: 'YouTube', icon: 'youtube', url: 'https://youtube.com' },
+  { name: 'WhatsApp', icon: 'whatsapp', url: 'https://web.whatsapp.com', full: true },
+  { name: 'Discord', icon: 'discord', url: 'https://discord.com/app', full: true },
+  { name: 'Music', icon: 'music', card: 'music', full: true },
+];
+const RIGHT = [
+  { name: 'GitHub', icon: 'github', url: 'https://github.com' },
+  { name: 'Gmail', icon: 'mail', url: 'https://mail.google.com' },
+  { name: 'Claude', icon: 'claude', url: 'https://claude.ai', full: true },
+  { name: 'Drive', icon: 'google-drive', url: 'https://drive.google.com', full: true },
+  { name: 'VS Code', icon: 'visual-studio-code', url: 'https://vscode.dev', full: true, wide: true },
+  { name: 'Today', icon: null, card: 'today' },
+];
+const TODAY_SVG = `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4" cy="6" r="1.4" fill="#111"/><circle cx="4" cy="12" r="1.4" fill="#111"/><circle cx="4" cy="18" r="1.4" fill="#111"/></svg>`;
+
+function buildRail(el, items) {
+  for (const it of items) {
+    const d = document.createElement('div');
+    d.className = 'app' + (it.full ? ' full' : '');
+    d.dataset.hit = 'app';
+    d.innerHTML = (it.icon ? `<img src="/web/icons/${it.icon}.png" alt="">` : TODAY_SVG) + `<span class="tip">${it.name}</span>`;
+    d.onclick = () => launch(it, d);
+    el.appendChild(d);
+  }
+}
+buildRail($('railL'), LEFT);
+buildRail($('railR'), RIGHT);
+
+async function launch(it, el) {
+  if (it.card === 'today') return toggleToday();
+  if (it.card === 'music') { toggleMusic(); return; }
+  if (it.url) return openWeb(it.url, it.name, it.wide);
+  const img = el.querySelector('img');
+  $('launchImg').src = img ? img.src : '';
+  const L = $('launch');
+  L.classList.remove('go'); void L.offsetWidth; L.classList.add('go');
+  await sleep(450);
+  fetch('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(it.app ? { app: it.app } : { url: it.url }) });
+}
+
+// ---------------- cards ----------------
+function updateBusy() { document.body.classList.toggle('busy', !!web || document.querySelectorAll('.card:not(.out)').length > 0); }
+function makeCard(col, cls, html, id) {
+  if (id && document.getElementById(id)) return document.getElementById(id);
+  const c = document.createElement('div');
+  c.className = `card glass ${cls}`;
+  if (id) c.id = id;
+  c.innerHTML = `<div class="grab"></div><div class="x" data-hit="x">✕</div>` + html;
+  c.querySelector('.x').onclick = () => closeCard(c);
+  $(col).appendChild(c);
+  updateBusy();
+  return c;
+}
+function closeCard(c) { if (!c || c.classList.contains('out')) return; if (c.classList.contains('agentwin')) wsSend({ type: 'agent_close', id: c.id });
+  if (c.classList.contains('spotify')) wsSend({ type: 'spotify_ctl', cmd: 'stop' }); c.classList.add('out'); setTimeout(() => { c.remove(); updateBusy(); }, 300); }
+function closeAll() { document.querySelectorAll('.card').forEach((c) => { if (c.id !== 'music') closeCard(c); }); }
+
+function esc(s) { return String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch])); }
+function showCard(title, body, id) {
+  if (id) { const old = document.getElementById('c-' + id); if (old) old.remove(); }
+  const col = web ? 'colL' : $('colR').children.length <= $('colL').children.length ? 'colR' : 'colL';
+  const cards = document.querySelectorAll(`#${col} .card.reply`);
+  if (cards.length >= 2) closeCard(cards[0]);
+  const lines = esc(body).split('\n');
+  let html = '', inList = false;
+  for (const ln of lines) {
+    const m = ln.match(/^\s*[-•*]\s+(.*)/);
+    if (m) { if (!inList) { html += '<ul>'; inList = true; } html += `<li>${m[1]}</li>`; continue; }
+    if (inList) { html += '</ul>'; inList = false; }
+    html += ln.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>') + '\n';
+  }
+  if (inList) html += '</ul>';
+  makeCard(col, 'light reply', `<div class="eyebrow">Cash</div><h3>${esc(title)}</h3><div class="body">${html.trim()}</div>`, id ? 'c-' + id : undefined);
+}
+
+// A picture Claude drew (SVG) in a glowing card. Rendered in a sandboxed frame: no scripts can run.
+function showVisual(m) {
+  const id = 'v-' + m.id, old = document.getElementById(id);
+  const frame = `<!doctype html><html><head><style>html,body{margin:0;background:transparent;overflow:hidden}
+    svg{display:block;width:100%;height:auto;max-height:100vh;font-family:-apple-system,system-ui,sans-serif;
+    filter:drop-shadow(0 0 3px rgba(120,255,226,.55)) drop-shadow(0 0 10px rgba(90,200,250,.25))}</style></head><body>${m.svg}</body></html>`;
+  if (old) {  // same title: redraw in place
+    old.querySelector('iframe').srcdoc = frame;
+    old.querySelector('.vcap').textContent = m.caption || '';
+    old.classList.remove('pop'); void old.offsetWidth; old.classList.add('pop');
+    return;
+  }
+  const used = (id) => [...$(id).children].reduce((h, e) => h + e.offsetHeight, 0);
+  const col = web ? 'colL' : used('colR') <= used('colL') ? 'colR' : 'colL';  // the column with more room
+  const visuals = document.querySelectorAll('.card.visual');
+  if (visuals.length >= 3) closeCard(visuals[0]);
+  const c = makeCard(col, 'dark visual pop', `<div class="eyebrow">${esc(m.title)}</div>
+    <iframe sandbox="" scrolling="no"></iframe><div class="vcap">${esc(m.caption || '')}</div>`, id);
+  const f = c.querySelector('iframe');
+  f.srcdoc = frame;
+}
+
+// Orbit-style grab: pinch an app icon, pull it out of the rail (it grows as it comes toward you), let go to open
+let iconDrag = null;
+function startIconDrag(el) {
+  const r = el.getBoundingClientRect();
+  const ghost = el.cloneNode(true);
+  ghost.classList.remove('hover'); ghost.classList.add('ghost');
+  ghost.style.left = r.left + 'px'; ghost.style.top = r.top + 'px';
+  document.body.appendChild(ghost);
+  el.classList.add('lifted');
+  document.body.classList.add('grabbing');
+  iconDrag = { el, ghost, x0: P.x, y0: P.y, cx: r.left + r.width / 2, cy: r.top + r.height / 2, w: r.width, far: 0 };
+  moveIconDrag();
+}
+function moveIconDrag() {
+  const d = iconDrag, dx = P.x - d.x0, dy = P.y - d.y0;
+  d.far = Math.hypot(dx, dy);
+  const k = Math.min(1, d.far / (innerWidth * 0.3));          // 0 at the rail .. 1 near the middle
+  const scale = 1 + k * 1.6;
+  d.ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scale.toFixed(3)})`;
+  d.ghost.style.boxShadow = `0 ${10 + k * 40}px ${30 + k * 60}px rgba(0,0,0,${0.3 + k * 0.25})`;
+}
+function endIconDrag() {
+  const d = iconDrag; iconDrag = null;
+  document.body.classList.remove('grabbing');
+  d.el.classList.remove('lifted');
+  if (d.far < 50) { d.ghost.remove(); d.el.click(); return; }   // barely moved: a plain click
+  // burst open toward the middle of the window
+  const r = d.ghost.getBoundingClientRect();
+  const tx = innerWidth / 2 - (d.cx), ty = innerHeight / 2 - (d.cy);
+  d.ghost.classList.add('release');
+  requestAnimationFrame(() => { d.ghost.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(5)`; });
+  setTimeout(() => d.ghost.remove(), 420);
+  d.el.click();
+}
+
+// ---------- Orbit Day 3: agent windows ----------
+let lastCursorHand = null;
+function pickHand(hands) {
+  if (!hands.length) return null;
+  if (hands.length === 1 || !lastCursorHand) return (lastCursorHand = hands[0]);
+  // keep following the hand that was already pointing
+  const d = (h) => Math.hypot(h[8].x - lastCursorHand[8].x, h[8].y - lastCursorHand[8].y);
+  return (lastCursorHand = d(hands[0]) <= d(hands[1]) ? hands[0] : hands[1]);
+}
+
+// draw a window in the air: pinch with BOTH hands and pull them apart
+let drawing = null, drawLost = 0;
+function handPinch(lm) { return dist(lm[4], lm[8]) / dist(lm[0], lm[9]) < 0.32; }
+function drawCheck(a, b) {
+  const both = handPinch(a) && handPinch(b);
+  if (!both) { if (drawing && ++drawLost > 3) drawEnd(); return !!drawing; }
+  drawLost = 0;
+  const pa = videoToScreen({ x: (a[4].x + a[8].x) / 2, y: (a[4].y + a[8].y) / 2 });
+  const pb = videoToScreen({ x: (b[4].x + b[8].x) / 2, y: (b[4].y + b[8].y) / 2 });
+  const r = { x: Math.min(pa.x, pb.x), y: Math.min(pa.y, pb.y), w: Math.abs(pa.x - pb.x), h: Math.abs(pa.y - pb.y) };
+  if (!drawing) {
+    const el = document.createElement('div'); el.className = 'drawrect'; el.innerHTML = '<span>New window</span>';
+    document.body.appendChild(el); drawing = { el, r };
+  }
+  // smooth the rectangle a little
+  const o = drawing.r; for (const k of ['x', 'y', 'w', 'h']) o[k] += (r[k] - o[k]) * 0.5;
+  Object.assign(drawing.el.style, { left: o.x + 'px', top: o.y + 'px', width: o.w + 'px', height: o.h + 'px' });
+  drawing.el.classList.toggle('big', o.w > 160 && o.h > 110);
+  return true;
+}
+function drawEnd() {
+  const d = drawing; drawing = null; drawLost = 0;
+  if (!d) return;
+  if (d.r.w > 160 && d.r.h > 110) {
+    const id = 'w' + Math.random().toString(36).slice(2, 8);
+    d.el.classList.add('become'); setTimeout(() => d.el.remove(), 350);
+    spawnAgentWin(id, d.r, true);
+    wsSend({ type: 'agent_new', id });
+  } else { d.el.classList.add('cancel'); setTimeout(() => d.el.remove(), 250); }
+}
+
+const agentWins = {};
+let agentCascade = 0;
+function spawnAgentWin(id, r, listening) {
+  if (agentWins[id]) return agentWins[id];
+  const W = 340, H = 420;
+  if (!r) { const n = agentCascade++ % 4; r = { x: 130 + n * 36, y: 70 + n * 30, w: W, h: H }; }
+  const w = Math.max(300, Math.min(420, r.w)), h = Math.max(260, Math.min(innerHeight - 160, r.h));
+  const x = Math.max(110, Math.min(innerWidth - w - 110, r.x)), y = Math.max(56, Math.min(innerHeight - h - 130, r.y));
+  const c = document.createElement('div');
+  c.className = 'card agentwin glass dark' + (listening ? ' listening' : '');
+  c.id = id;
+  Object.assign(c.style, { position: 'fixed', left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+  c.innerHTML = `<div class="grab"></div><div class="x" data-hit="x">✕</div>
+    <div class="aw-head"><span class="aw-logo">✳</span><b class="aw-title">Cash</b><b class="aw-mic" data-hit="btn" title="Talk to this window">🎙</b></div>
+    <div class="aw-orb"><i></i></div>
+    <div class="aw-task"></div>
+    <div class="aw-prog"><span class="aw-label">Listening…</span><i class="aw-bar"><b></b></i></div>
+    <div class="aw-list"></div>
+    <div class="aw-draft"></div>
+    <div class="aw-foot"></div>`;
+  c.querySelector('.x').onclick = () => closeCard(c);
+  c.querySelector('.aw-mic').onclick = () => { c.classList.add('listening'); wsSend({ type: 'agent_listen', id }); };
+  document.body.appendChild(c);
+  agentWins[id] = c; updateBusy();
+  return c;
+}
+function livePartial(text) {
+  caption(`<span class="you">${esc(text)}</span>`, 4000);
+  if (state === 'LISTENING') $('status').textContent = text.split(/\s+/).slice(-5).join(' ').toUpperCase();
+  const lw = document.querySelector('.agentwin.listening .aw-task');
+  if (lw) { lw.textContent = text; lw.classList.add('on'); }
+}
+function typeOut(el, text) {
+  clearInterval(el._t); let i = 0; el.textContent = ''; el.classList.add('on');
+  el._t = setInterval(() => { i += 3; el.textContent = text.slice(0, i); if (i >= text.length) clearInterval(el._t); }, 16);
+}
+function agentEvent(m) {
+  const c = agentWins[m.id] || spawnAgentWin(m.id);
+  const $c = (q) => c.querySelector(q);
+  switch (m.op) {
+    case 'task':
+      c.classList.remove('listening'); c.classList.add('working');
+      $c('.aw-title').textContent = m.title || 'Claude';
+      $c('.aw-task').textContent = m.text; $c('.aw-task').classList.add('on');
+      break;
+    case 'progress': {
+      $c('.aw-label').textContent = m.total ? `${m.label} · ${m.done} / ${m.total}` : m.label;
+      const b = $c('.aw-bar b');
+      b.style.width = m.total ? (100 * m.done / m.total).toFixed(0) + '%' : '';
+      $c('.aw-bar').classList.toggle('indef', !m.total);
+      break;
+    }
+    case 'activity': $c('.aw-label').textContent = m.text; $c('.aw-bar').classList.add('indef'); break;
+    case 'item': {
+      const it = document.createElement('div');
+      it.className = 'aw-item' + (m.url ? ' link' : '');
+      it.innerHTML = `<b>${esc(m.title)}</b>${m.detail ? `<span>${esc(m.detail)}</span>` : ''}`;
+      if (m.url) { it.dataset.hit = 'btn'; it.onclick = () => openWeb(m.url, m.compose ? 'Gmail' : m.title, true); }
+      $c('.aw-list').appendChild(it);
+      $c('.aw-list').scrollTop = 1e6;
+      break;
+    }
+    case 'draft': typeOut($c('.aw-draft'), m.text); break;
+    case 'note': { const n = $c('.aw-foot'); n.textContent = m.text; n.className = 'aw-foot note'; break; }
+    case 'confirm': {
+      const f = $c('.aw-foot'); f.className = 'aw-foot confirm'; f.dataset.hit = 'btn';
+      f.innerHTML = `Say “${esc(m.phrase)}”${m.what ? `<small>${esc(m.what)}</small>` : ''}`;
+      f.onclick = () => { wsSend({ type: 'ask', text: m.phrase }); };
+      $c('.aw-label').textContent = 'Ready for review'; $c('.aw-bar').classList.remove('indef');
+      break;
+    }
+    case 'done':
+      c.classList.remove('working'); c.classList.add('finished');
+      $c('.aw-label').textContent = '✓ ' + (m.summary || 'Done'); $c('.aw-bar').classList.remove('indef'); $c('.aw-bar b').style.width = '100%';
+      { const f = $c('.aw-foot'); if (f.classList.contains('confirm')) { f.className = 'aw-foot'; f.textContent = ''; delete f.dataset.hit; } }
+      break;
+    case 'error': $c('.aw-label').textContent = '⚠ ' + m.text; c.classList.remove('working'); break;
+  }
+}
+
+// swipe away: a quick sideways sweep of an open hand flings the card (or the site panel) under it off screen
+let swipePrev = null, swipeCool = 0;
+function swipeCheck(A, t, nExt, pinchD) {
+  if (pinching || scrolling || drawing || nExt < 3 || pinchD < 0.5) { swipePrev = null; return; }
+  if (swipePrev && t - swipePrev.t > 0) {
+    const vx = (A.x - swipePrev.x) / (t - swipePrev.t);
+    const fast = Math.abs(vx) > innerWidth * 1.9;
+    if (fast && performance.now() > swipeCool) {
+      const target = inWeb(P.x, P.y) ? 'web' : document.elementFromPoint(P.x, P.y)?.closest('.card');
+      if (target) { swipeCool = performance.now() + 900; fling(target, Math.sign(vx)); }
+    }
+  }
+  swipePrev = { x: A.x, t };
+}
+function nearestBtn(card, x, y) {
+  let best = null, bd = 70;  // within 70 px counts as meaning that button
+  card.querySelectorAll('[data-cmd]').forEach((b) => {
+    const r = b.getBoundingClientRect(), d = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2));
+    if (d < bd) { bd = d; best = b; }
+  });
+  return best;
+}
+function fling(target, dir) {
+  if (target && target.id === 'music') return;  // the player only closes with its ✕
+  if (target === 'web') { closeWeb(); return; }
+  const c = target;
+  const r = c.getBoundingClientRect();
+  Object.assign(c.style, { position: 'fixed', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', margin: 0 });
+  document.body.appendChild(c);
+  c.style.transition = 'transform .38s cubic-bezier(.3,.6,.4,1), opacity .38s';
+  requestAnimationFrame(() => { c.style.transform = `translateX(${dir * innerWidth * 0.9}px) rotate(${dir * 12}deg)`; c.style.opacity = 0; });
+  if (c.classList.contains('agentwin')) wsSend({ type: 'agent_close', id: c.id });
+  setTimeout(() => { c.remove(); updateBusy(); }, 400);
+}
+
+// Weather
+function showWeather(w) {
+  const old = document.getElementById('weather'); if (old) closeCard(old);
+  const d = (w.desc || '').toLowerCase();
+  const icon = /thunder/.test(d) ? '⛈' : /snow|sleet/.test(d) ? '❄️' : /rain|drizzle|shower/.test(d) ? '🌧' :
+    /fog|mist|haze/.test(d) ? '🌫' : /overcast|cloud/.test(d) ? (/partly/.test(d) ? '⛅' : '☁️') : '☀️';
+  const col = web ? 'colL' : 'colR';
+  const c = makeCard(col, 'light weather', `<div class="eyebrow">${esc(w.place)}</div>
+    <div class="wx-main"><span class="wx-icon">${icon}</span><span class="wx-temp">${esc(w.temp)}°</span></div>
+    <div class="wx-desc">${esc(w.desc)} · feels ${esc(w.feels)}°</div>
+    <div class="wx-row"><span>H ${esc(w.high)}° · L ${esc(w.low)}°</span><span>☔ ${esc(w.rain)}%</span><span>💨 ${esc(w.wind)} km/h</span></div>`, 'weather');
+  setTimeout(() => closeCard(c), 60000);
+}
+
+// Timers: a live countdown chip under the toggles
+let timerItems = [], timerBase = 0;
+function setTimers(items) { timerItems = items || []; timerBase = performance.now(); drawTimers(); }
+function drawTimers() {
+  let el = document.getElementById('timers');
+  if (!timerItems.length) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'timers'; el.className = 'glass dark'; document.body.appendChild(el); }
+  const gone = (performance.now() - timerBase) / 1000;
+  const live = timerItems.map((t) => ({ ...t, left: Math.max(0, Math.round(t.left - gone)) })).filter((t) => t.left > 0);
+  if (!live.length) { el.remove(); timerItems = []; return; }
+  el.innerHTML = live.map((t) => `<span>⏱ ${esc(t.label)} <b>${Math.floor(t.left / 60)}:${String(t.left % 60).padStart(2, '0')}</b></span>`).join('');
+}
+setInterval(() => timerItems.length && drawTimers(), 1000);
+
+// Today
+async function renderToday() {
+  const c = document.getElementById('today');
+  if (!c) return;
+  const todos = await (await fetch('/api/todos')).json();
+  const left = todos.filter((t) => !t.done).length;
+  const d = new Date();
+  c.querySelector('.eyebrow').textContent = d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+  c.querySelector('h3').textContent = `Today · ${left} left`;
+  const list = c.querySelector('.list');
+  list.innerHTML = todos.length ? '' : '<div class="empty">Nothing yet. Try: “Cash, remind me to finish the deck.”</div>';
+  for (const t of todos) {
+    const r = document.createElement('div');
+    r.className = 'todo' + (t.done ? ' done' : '');
+    r.dataset.hit = 'todo';
+    r.innerHTML = `<span class="c">${t.done ? '✓' : ''}</span><span>${esc(t.text)}</span>`;
+    r.onclick = async () => { await fetch('/api/todos', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'toggle', id: t.id }) }); renderToday(); };
+    list.appendChild(r);
+  }
+}
+function toggleToday() {
+  const c = document.getElementById('today');
+  if (c) return closeCard(c);
+  makeCard('colL', 'dark', '<div class="eyebrow"></div><h3>Today</h3><div class="list"></div>', 'today');
+  renderToday();
+}
+
+// Music (Apple Music app)
+let musicTimer = null;
+async function renderMusic(cmd) {
+  const c = document.getElementById('music');
+  if (!c || c.classList.contains('spotify')) { clearInterval(musicTimer); return; }
+  const r = await fetch('/api/music', cmd ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cmd }) } : {});
+  const s = await r.json();
+  const on = s.name !== undefined;
+  c.querySelector('.t').textContent = on ? s.name : 'Nothing playing';
+  c.querySelector('.a').textContent = on ? s.artist : 'Pinch ▶ to start Music';
+  c.querySelector('.bar i').style.width = on && s.duration ? `${(100 * s.position) / s.duration}%` : '0';
+  c.querySelector('.pp').textContent = s.state === 'playing' ? '❚❚' : '▶';
+}
+function toggleMusic() {
+  const c = document.getElementById('music');
+  if (c && c.classList.contains('spotify')) return;  // Spotify player already up: keep it
+  if (c) return closeCard(c);
+  const card = makeCard('colR', 'dark music', `<div class="eyebrow">Music</div><div class="art">♪</div><div class="t"></div><div class="a"></div><div class="bar"><i></i></div>
+    <div class="ctl"><b data-hit="btn" data-cmd="prev">⏮</b><b class="pp" data-hit="btn" data-cmd="play">▶</b><b data-hit="btn" data-cmd="next">⏭</b></div>`, 'music');
+  card.querySelectorAll('[data-cmd]').forEach((b) => (b.onclick = () => renderMusic(b.dataset.cmd)));
+  renderMusic();
+  clearInterval(musicTimer);
+  musicTimer = setInterval(() => renderMusic(), 2000);
+}
+
+// ---------------- Spotify: playlist picker + player ----------------
+function spotifyPick(items) {
+  const old = document.getElementById('sppick'); if (old) old.remove();
+  const tiles = items.slice(0, 12).map((it, i) => `<div class="sptile" data-hit="btn" data-i="${i}">
+      <div class="spimg"${it.art ? ` style="background-image:url('${esc(it.art)}')"` : ''}>${it.art ? '' : '♪'}</div>
+      <div class="spname">${esc(it.name)}</div></div>`).join('');
+  const c = makeCard('colR', 'dark sppick', `<div class="eyebrow">Spotify · which playlist?</div><div class="spgrid">${tiles}</div>
+    <div class="sphint">Say its name, or pinch one</div>`, 'sppick');
+  c.querySelectorAll('.sptile').forEach((t) => (t.onclick = () => { wsSend({ type: 'spotify_play', item: items[+t.dataset.i] }); closeCard(c); }));
+}
+function spotifyCard(pl) {
+  const pick = document.getElementById('sppick'); if (pick) closeCard(pick);
+  const old = document.getElementById('music'); if (old && !old.classList.contains('spotify')) { clearInterval(musicTimer); old.remove(); }
+  let c = document.getElementById('music');
+  if (!c) {
+    c = makeCard('colR', 'dark music spotify', `<div class="eyebrow">Spotify · <span class="pl"></span></div>
+      <div class="sptracks list"><div class="spempty">Loading songs…</div></div><div class="art">♪</div>
+      <div class="t">Starting…</div><div class="a"></div><div class="bar"><i></i></div><div class="tm"><span class="p">0:00</span><span class="d"></span></div>
+      <div class="ctl"><b data-hit="btn" data-cmd="prev">⏮</b><b class="pp" data-hit="btn" data-cmd="play">▶</b><b data-hit="btn" data-cmd="next">⏭</b><b class="spl" data-hit="btn" title="Song list">☰</b></div>`, 'music');
+    c.querySelector('.spl').onclick = () => {  // switch between the player and the song list
+      const on = c.classList.toggle('listmode');
+      c.querySelector('.spl').textContent = on ? '♪' : '☰';
+      if (on) wsSend({ type: 'spotify_tracks' });
+    };
+    c.querySelectorAll('[data-cmd]').forEach((b) => (b.onclick = () => {
+      const cmd = b.dataset.cmd === 'play' ? (c.classList.contains('playing') ? 'pause' : 'play') : b.dataset.cmd;
+      wsSend({ type: 'spotify_ctl', cmd });
+      if (b.dataset.cmd === 'play') c.classList.toggle('playing');  // instant feedback; the next state confirms it
+      spotifyPP(c);
+    }));
+  }
+  c.querySelector('.pl').textContent = pl ? pl.name : '';
+}
+function spotifyTracks(items) {
+  const c = document.getElementById('music'); if (!c) return;
+  const box = c.querySelector('.sptracks');
+  if (!items.length) { box.innerHTML = '<div class="spempty">No songs found on this playlist.</div>'; return; }
+  const now = c.querySelector('.t').textContent;
+  box.innerHTML = items.map((it) => `<div class="sptrack${it.title === now ? ' now' : ''}" data-hit="btn" data-i="${it.i}">
+    <div class="sptimg"${it.art ? ` style="background-image:url('${esc(it.art)}')"` : ''}></div>
+    <div class="sptxt"><div class="sptt">${esc(it.title)}</div><div class="spta">${esc(it.artist)}</div></div><div class="sptd">${esc(it.dur)}</div></div>`).join('');
+  box.querySelectorAll('.sptrack').forEach((r) => (r.onclick = () => {
+    wsSend({ type: 'spotify_track', i: +r.dataset.i });
+    box.querySelectorAll('.sptrack.now').forEach((x) => x.classList.remove('now')); r.classList.add('now');
+  }));
+  const cur = box.querySelector('.now'); if (cur) cur.scrollIntoView({ block: 'center' });
+}
+function spotifyPP(c) { c.querySelector('.pp').textContent = c.classList.contains('playing') ? '⏸' : '▶'; }
+function spotifyState(m) {
+  const c = document.getElementById('music');
+  if (!c || !c.classList.contains('spotify')) return;
+  if (m.title && c.querySelector('.t').textContent !== m.title) {
+    c.querySelector('.t').textContent = m.title;
+    c.querySelectorAll('.sptrack').forEach((r) => r.classList.toggle('now', r.querySelector('.sptt').textContent === m.title));
+  }
+  c.querySelector('.a').textContent = m.artist || '';
+  const art = c.querySelector('.art');
+  if (m.art && art.dataset.src !== m.art) { art.dataset.src = m.art; art.textContent = ''; art.style.backgroundImage = `url('${m.art}')`; art.classList.add('img'); }
+  c.classList.toggle('playing', !!m.playing); spotifyPP(c);
+  c.querySelector('.bar i').style.width = m.max ? `${(100 * m.value) / m.max}%` : '0';
+  c.querySelector('.p').textContent = m.pos || ''; c.querySelector('.d').textContent = m.dur || '';
+}
+
+// Notification pill
+let pillT;
+function notify(title, text) {
+  $('pillTitle').textContent = title; $('pillText').textContent = text;
+  $('pill').classList.add('show');
+  clearTimeout(pillT); pillT = setTimeout(() => $('pill').classList.remove('show'), 5000);
+}
+
+// ---------------- status + caption ----------------
+let state = 'READY';
+function setStatus(s) {
+  state = s; $('status').textContent = s; $('miniText').textContent = s;
+  const n = { READY: 0, LISTENING: 1, TRANSCRIBING: 1, WAKING: 2, THINKING: 2, WORKING: 3, SPEAKING: 4 }[s] ?? 0;
+  document.querySelectorAll('#dots i').forEach((d, i) => d.classList.toggle('on', i < n));
+}
+// like Orbit: the status word names what just opened (GMAIL, X…) for a moment
+let flashT;
+function flashStatus(word) {
+  if (!word) return;
+  $('status').textContent = String(word).toUpperCase();
+  clearTimeout(flashT); flashT = setTimeout(() => { $('status').textContent = state; }, 1600);
+}
+let capT;
+function caption(html, ms = 9000) { $('caption').innerHTML = html; $('caption').style.opacity = 1; clearTimeout(capT); capT = setTimeout(() => ($('caption').style.opacity = 0), ms); }
+
+// ---------------- websocket to the brain (mic + speaker live in the Mac app, not this page) ----------------
+let ws, claudeBusy = false, speaking = false, serverLevel = 0;
+const wsSend = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+function settle() { if (!claudeBusy && !speaking && !['LISTENING', 'TRANSCRIBING'].includes(state)) setStatus('READY'); }
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    switch (m.type) {
+      case 'status':
+        setStatus(m.text);
+        if (m.text === 'LISTENING') caption('<span class="you">Listening…</span>', 20000);
+        if (m.text === 'THINKING' || m.text === 'WAKING') claudeBusy = true;
+        if (m.text === 'READY') { claudeBusy = false; serverLevel = 0; }
+        break;
+      case 'heard': m.text ? caption(`<span class="you">“${esc(m.text)}”</span>`) : caption('<span class="you">Didn’t catch that.</span>', 2500); break;
+      case 'level': serverLevel = m.v; break;
+      case 'partial': livePartial(m.text); break;
+      case 'agent_spawn': spawnAgentWin(m.id); break;
+      case 'agent': agentEvent(m); break;
+      case 'speaking': speaking = m.on; if (m.on) setStatus('SPEAKING'); else { serverLevel = 0; settle(); } break;
+      case 'text': caption(esc(m.text), 14000); break;
+      case 'tool': setStatus('WORKING'); $('miniText').textContent = m.name.toUpperCase(); break;
+      case 'card': showCard(m.title, m.body, m.id === 'notes' ? 'notes' : undefined); break;
+      case 'visual': showVisual(m); break;
+      case 'clear_visuals': document.querySelectorAll('.card.visual').forEach(closeCard); break;
+      case 'weather': showWeather(m); break;
+      case 'timers': setTimers(m.items); break;
+      case 'web': openWeb(m.url, m.title, m.wide); flashStatus(m.title); break;
+      case 'music_card': toggleMusic(); break;
+      case 'spotify_pick': spotifyPick(m.items); break;
+      case 'spotify_card': spotifyCard(m.playlist); break;
+      case 'spotify_state': spotifyState(m); break;
+      case 'spotify_tracks': spotifyTracks(m.items); break;
+      case 'close_all': closeAll(); if (web) closeWeb(); break;
+      case 'panel_scroll_cmd': if (web && web.rect) wsSend({ type: 'panel_scroll', x: web.rect.w / 2, y: web.rect.h / 2, dy: m.dy }); break;
+      case 'panel':
+        if (!web) break;
+        if (m.action === 'close') closeWeb();
+        else if (m.action === 'back') wsSend({ type: 'panel_back' });
+        else if (m.action === 'reload') wsSend({ type: 'panel_reload' });
+        else setWide(m.action === 'expand');
+        break;
+      case 'notify': notify(m.title, m.text); break;
+      case 'todos': if (!document.getElementById('today')) toggleToday(); else renderToday(); break;
+      case 'launch': notify('Opening', m.name); break;
+      case 'mini': document.body.classList.toggle('mini', m.on); break;
+      case 'error': caption(`<span class="you">${esc(m.text)}</span>`); notify('Cash hit a snag', m.text.slice(0, 120)); break;
+      case 'done': claudeBusy = false; settle(); break;
+      case 'settings': applyToggles(m.settings); break;
+      case 'wake': setStatus('YES?'); caption('<span class="you">Yes?</span>', 4000); break;
+    }
+  };
+  ws.onclose = () => setTimeout(connect, 1000);
+}
+connect();
+function ask(text) {
+  if (!text.trim()) return;
+  claudeBusy = true;
+  caption(`<span class="you">“${esc(text)}”</span>`);
+  setStatus('THINKING');
+  wsSend({ type: 'ask', text });
+}
+function stopAll() { wsSend({ type: 'stop' }); claudeBusy = false; setStatus('READY'); }
+$('miniStop').onclick = stopAll;
+function listen(manual = false) { wsSend({ type: 'listen', manual }); }
+function finishListen() { wsSend({ type: 'listen_end' }); }
+
+// ---------------- web panel: sites open INSIDE Cash (a native WebKit view laid over this card) ----------------
+let web = null; // { card, url, rect }
+function webRect() {
+  const b = web.card.querySelector('.web-body').getBoundingClientRect();
+  return { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height) };
+}
+function openWeb(url, title, wide) {
+  if (!/^https?:\/\//.test(url)) url = 'https://' + url;
+  let host = ''; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch {}
+  if (!web) {
+    const card = document.createElement('div');
+    card.className = 'webcard glass dark';
+    card.innerHTML = `<div class="web-bar"><b data-hit="btn" class="wb back">‹</b><b data-hit="btn" class="wb reload">↻</b>
+      <span class="web-title"></span><b data-hit="btn" class="wb expand" title="Expand">⤢</b><b data-hit="x" class="wb close">✕</b></div><div class="web-body"><div class="web-loading">Loading…</div></div>`;
+    document.body.appendChild(card);
+    card.querySelector('.back').onclick = () => wsSend({ type: 'panel_back' });
+    card.querySelector('.reload').onclick = () => wsSend({ type: 'panel_reload' });
+    card.querySelector('.close').onclick = closeWeb;
+    card.querySelector('.expand').onclick = () => setWide(!web.card.classList.contains('wide'));
+    web = { card };
+    document.body.classList.add('webopen');
+  }
+  web.url = url;
+  web.card.querySelector('.web-title').textContent = title || host;
+  if (wide !== undefined) web.card.classList.toggle('wide', !!wide);
+  requestAnimationFrame(() => { web.rect = webRect(); wsSend({ type: 'panel_open', url, rect: web.rect }); });
+  updateBusy();
+}
+function setWide(on) {
+  if (!web) return;
+  web.card.classList.toggle('wide', on);
+  document.body.classList.toggle('webwide', on);
+  // follow the card while its size animates
+  const t0 = performance.now();
+  (function follow() { web.rect = webRect(); wsSend({ type: 'panel_rect', rect: web.rect }); if (performance.now() - t0 < 600) requestAnimationFrame(follow); })();
+}
+function closeWeb() {
+  if (!web) return;
+  wsSend({ type: 'panel_close' });
+  document.body.classList.remove('webwide');
+  web.card.remove(); web = null;
+  document.body.classList.remove('webopen');
+  updateBusy();
+}
+addEventListener('resize', () => { if (web) { web.rect = webRect(); wsSend({ type: 'panel_rect', rect: web.rect }); } });
+function inWeb(x, y) { const r = web && web.rect; return r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
+
+// ---------------- waveform ----------------
+let lvl = 0, t0 = 0;
+function drawWave(cv, scale = 1) {
+  const g = cv.getContext('2d'), W = cv.width, H = cv.height;
+  g.clearRect(0, 0, W, H);
+  const lines = 5;
+  for (let k = 0; k < lines; k++) {
+    g.beginPath();
+    const amp = (6 + lvl * 260 + (state === 'THINKING' || state === 'WORKING' ? 10 : 0)) * scale * (1 - k * 0.15);
+    for (let x = 0; x <= W; x += 4) {
+      const p = x / W;
+      const env = Math.pow(Math.sin(Math.PI * p), 2.2);
+      const y = H / 2 + Math.sin(p * (8 + k * 2.3) + t0 * (1.4 + k * 0.35) + k) * amp * env;
+      x ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.strokeStyle = `rgba(255,255,255,${0.75 - k * 0.12})`; g.lineWidth = k ? 1 : 1.6; g.stroke();
+  }
+}
+function waveLoop() {
+  const target = state === 'LISTENING' || state === 'SPEAKING' ? serverLevel * (state === 'LISTENING' ? 2.2 : 1.6) : 0;
+  lvl += (Math.min(target, 0.35) - lvl) * 0.25;
+  t0 += 0.045 + lvl * 0.3;
+  if (document.body.classList.contains('mini')) drawWave($('miniWave'), 0.5); else drawWave($('wave'));
+  requestAnimationFrame(waveLoop);
+}
+waveLoop();
+$('wave').onclick = $('status').onclick = () => (state === 'LISTENING' ? finishListen() : listen());
+
+// ---------------- keyboard ----------------
+let spaceDown = false;
+addEventListener('keydown', (e) => {
+  if (document.activeElement === $('askIn')) { if (e.key === 'Escape') { $('ask').classList.remove('show'); $('askIn').blur(); } return; }
+  if (e.code === 'Space' && !spaceDown) { spaceDown = true; listen(true); e.preventDefault(); }
+  else if (e.key === 'Escape') { if (state !== 'READY') stopAll(); else if (web) closeWeb(); else closeAll(); }
+  else if (e.key === 'Enter' || e.key === '/') { $('ask').classList.add('show'); $('askIn').focus(); e.preventDefault(); }
+});
+addEventListener('keyup', (e) => { if (e.code === 'Space' && spaceDown) { spaceDown = false; finishListen(); } });
+$('ask').onsubmit = (e) => { e.preventDefault(); const t = $('askIn').value; $('askIn').value = ''; $('ask').classList.remove('show'); $('askIn').blur(); ask(t); };
+
+// ---------------- camera + hand gestures ----------------
+const cur = $('cursor');
+let hl, lastVideoTime = -1;
+const HINT = '☝ point · 🤏 pinch to click · ✌ two fingers to scroll · 🤏🤏 pinch both hands & pull apart for a new agent window · 👋 swipe to dismiss · ✋ hold palm or ⌃⌥Space to talk · ✊ hold fist to stop · space to talk';
+const P = { x: innerWidth / 2, y: innerHeight / 2 };
+let overWeb = false, scrollY0 = null;
+// One Euro filter: heavy smoothing when the hand is still, almost none when it moves fast (no lag on big moves)
+class OneEuro {
+  constructor(minCutoff = 1.4, beta = 0.012, dCutoff = 1.0) { Object.assign(this, { minCutoff, beta, dCutoff, x: null, dx: 0, t: null }); }
+  alpha(cutoff, dt) { const tau = 1 / (2 * Math.PI * cutoff); return 1 / (1 + tau / dt); }
+  filter(x, t) {
+    if (this.x === null) { this.x = x; this.t = t; return x; }
+    const dt = Math.max(1e-3, t - this.t); this.t = t;
+    const dx = (x - this.x) / dt;
+    this.dx += this.alpha(this.dCutoff, dt) * (dx - this.dx);
+    const cutoff = this.minCutoff + this.beta * Math.abs(this.dx);
+    this.x += this.alpha(cutoff, dt) * (x - this.x);
+    return this.x;
+  }
+}
+// still hand: heavy smoothing (no jitter). Moving hand: the filter opens up fast (higher beta) so the dot keeps up.
+const fx = new OneEuro(1.3, 0.022), fy = new OneEuro(1.3, 0.022);
+const T = { x: innerWidth / 2, y: innerHeight / 2 };
+let handSeen = false;
+(function renderCursor() { // 60 fps, independent of camera frame rate
+  if (handSeen) {
+    // frame-rate independent glide toward the target (~22 ms time constant), so it feels the same at any fps
+    const now = performance.now(), dt = Math.min(50, now - (renderCursor.last || now)); renderCursor.last = now;
+    const k = 1 - Math.exp(-dt / 22);
+    P.x += (T.x - P.x) * k; P.y += (T.y - P.y) * k;
+    cur.style.transform = `translate3d(${P.x.toFixed(1)}px, ${P.y.toFixed(1)}px, 0)`;
+    // over the in-app site the dot is a native view: move it every frame too, not only per camera frame
+    if (overWeb && web && web.rect) wsSend({ type: 'panel_cursor', x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y), on: true, pinch: pinching });
+  }
+  requestAnimationFrame(renderCursor);
+})();
+let scrolling = false, scrollOn = 0, scrollOff = 0, scrollPrev = null, scrollEl = null;
+const fsy = new OneEuro(1.0, 0.02);
+// the same feel for Cash's own cards: a local 60 fps scroller with momentum
+const localS = { v: 0, want: 0, t: 0, run: false, last: 0, el: null };
+function scrollVel(v, release) {
+  if (inWeb(P.x, P.y)) { wsSend({ type: 'panel_scrollv', x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y), v: Math.round(release ? localS.want : v) }); if (!release) localS.want = v; return; }
+  if (!localS.run) localS.el = document.elementFromPoint(P.x, P.y)?.closest('.body, .list');
+  if (!localS.el) return;
+  if (!release) { localS.want = v; localS.t = performance.now(); }
+  if (localS.run) return;
+  localS.run = true; localS.last = performance.now();
+  (function step(now) {
+    const dt = Math.min(0.05, (now - localS.last) / 1000); localS.last = now;
+    if (now - localS.t < 90) localS.v += (localS.want - localS.v) * 0.35; else localS.v *= Math.pow(0.06, dt);
+    if (Math.abs(localS.v) < 8) { localS.v = 0; localS.run = false; return; }
+    localS.el.scrollTop += localS.v * dt; requestAnimationFrame(step);
+  })(performance.now());
+}
+let tipOff = null; // fingertip offset from the palm, in screen px
+let pinching = false, hoverEl = null, palmSince = 0, fistSince = 0, gestureCool = 0, dragCard = null, dragOff = null;
+
+async function restartCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' } });
+    $('cam').srcObject = stream; await $('cam').play();
+    stream.getVideoTracks()[0].onended = () => setTimeout(restartCamera, 1000);
+    report('camera restarted');
+  } catch (e) { report('camera restart failed', e && e.name, e && e.message); }
+}
+setInterval(() => { const v = $('cam'); if (v.srcObject && v.paused) v.play().catch(() => {}); }, 2000);
+async function initCamera() {
+  try {
+    let stream, lastErr;
+    for (let i = 0; i < 6 && !stream; i++) { // the camera can still be held for a moment by a closing app: retry
+      try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' } }); }
+      catch (err) { lastErr = err; if (err && err.name === 'NotAllowedError') break; await sleep(1500); }
+    }
+    if (!stream) throw lastErr;
+    $('cam').srcObject = stream;
+    await $('cam').play();
+  } catch (e) {
+    report('camera:', e && e.name, e && e.message, 'mediaDevices=', !!navigator.mediaDevices, 'secure=', isSecureContext);
+    // busy (still held by a closing app, or another app): keep trying quietly for 2 minutes
+    if (!(e && e.name === 'NotAllowedError') && (initCamera.tries = (initCamera.tries || 0) + 1) < 24) { setTimeout(initCamera, 5000); return; }
+    notify('Camera blocked', 'Allow Cash in System Settings → Privacy → Camera.');
+    return;
+  }
+  report('camera ok', $('cam').videoWidth, 'x', $('cam').videoHeight);
+  const track = $('cam').srcObject.getVideoTracks()[0];
+  track.onended = () => { report('camera track ended, restarting'); setTimeout(restartCamera, 500); };
+  // preferred: background worker. If it isn't ready in 8 s, track on the main thread as before.
+  if (startWorker()) {
+    trackLoop();
+    for (let i = 0; i < 80 && worker && !workerReady; i++) await sleep(100);
+    if (workerReady) { $('hint').textContent = HINT; setTimeout(() => ($('hint').style.opacity = 0.25), 9000); return; }
+    if (worker) { worker.terminate(); worker = null; report('worker too slow to start, tracking on main thread'); }
+  }
+  const fs = await FilesetResolver.forVisionTasks('/web/vendor');
+  const opts = (delegate) => ({ baseOptions: { modelAssetPath: '/models/hand/hand_landmarker.task', delegate }, runningMode: 'VIDEO', numHands: 2,
+    minHandDetectionConfidence: 0.6, minHandPresenceConfidence: 0.6, minTrackingConfidence: 0.5 });
+  try { hl = await HandLandmarker.createFromOptions(fs, opts('GPU')); report('hand tracking on GPU'); }
+  catch (e) { hl = await HandLandmarker.createFromOptions(fs, opts('CPU')); report('hand tracking on CPU', e && e.message); }
+  $('hint').textContent = HINT;
+  setTimeout(() => ($('hint').style.opacity = 0.25), 9000);
+  if (!worker) trackLoop();
+}
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+function videoToScreen(lm) {
+  // the video is mirrored and object-fit: cover; map normalized coords to the visible frame,
+  // stretch the comfortable middle of the frame to the window, and ease into the edges instead of
+  // clipping (a hard clip made a wide band near each edge pin the cursor there: "magnetic" edges)
+  const v = $('cam'), vw = v.videoWidth, vh = v.videoHeight, W = innerWidth, H = innerHeight;
+  const s = Math.max(W / vw, H / vh), ox = (W - vw * s) / 2, oy = (H - vh * s) / 2;
+  const x = (1 - lm.x) * vw * s + ox, y = lm.y * vh * s + oy;
+  return { x: softEdge(x / W) * W, y: softEdge(y / H) * H };
+}
+function softEdge(u) {
+  // straight mapping, same speed everywhere: the middle 86% of the camera frame spans the whole window.
+  // (Slowing down near the edges felt like the edges pulled the cursor in.)
+  return Math.max(0.002, Math.min(0.998, 0.5 + (u - 0.5) * 1.16));
+}
+function hitAt(x, y) {
+  let el = document.elementFromPoint(x, y);
+  while (el && el !== document.body) { if (el.dataset && el.dataset.hit) return el; el = el.parentElement; }
+  return null;
+}
+function setHover(el) {
+  if (hoverEl === el) return;
+  hoverEl?.classList.remove('hover');
+  hoverEl = el; el?.classList.add('hover');
+}
+
+const perf = { det: [], frames: [], lat: [], last: 0 };
+(function frameMeter(t) { if (perf.last) perf.frames.push(t - perf.last); perf.last = t; requestAnimationFrame(frameMeter); })(0);
+setInterval(() => {
+  const avg = (a) => a.length ? (a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : '-';
+  const max = (a) => a.length ? Math.max(...a).toFixed(0) : '-';
+  const jank = perf.frames.filter((f) => f > 25).length;
+  report(`perf detect avg ${avg(perf.det)}ms max ${max(perf.det)}ms (${perf.det.length} frames), frame->result ${avg(perf.lat)}ms | ui frame avg ${avg(perf.frames)}ms, ${jank}/${perf.frames.length} frames >25ms`);
+  perf.det = []; perf.frames = []; perf.lat = [];
+}, 10000);
+function onHands(hands) {
+  if (hands.length === 2 && drawCheck(hands[0], hands[1])) handleHand(null, true);
+  else { if (drawing) drawEnd(); handleHand(pickHand(hands)); }
+}
+// Frames go to the worker one at a time (never queue up): it always works on the newest frame.
+let worker = null, inflight = false, workerReady = false, sentAt = 0;
+function startWorker() {
+  try { worker = new Worker('/web/tracker.js'); } catch (e) { report('worker failed', e && e.message); return false; }
+  worker.onmessage = (e) => {
+    const m = e.data;
+    if (m.type === 'ready') { workerReady = true; report('hand tracking in background worker on ' + m.mode, m.why || ''); }
+    else if (m.type === 'failed') { report('worker init failed, tracking on main thread', m.why); worker = null; }
+    else if (m.type === 'result') {
+      inflight = false;
+      perf.det.push(m.ms); perf.lat.push(performance.now() - sentAt);
+      if (gesturesOn && !document.body.classList.contains('mini')) onHands(m.hands);
+    }
+  };
+  worker.onerror = (e) => { report('worker error', e.message); worker = null; inflight = false; };
+  return true;
+}
+async function sendFrame(v) {
+  inflight = true; sentAt = performance.now();
+  try {
+    let bm;
+    try { bm = await createImageBitmap(v, { resizeWidth: 640, resizeHeight: 360, resizeQuality: 'low' }); }
+    catch { bm = await createImageBitmap(v); }
+    worker.postMessage({ type: 'frame', bitmap: bm, ts: sentAt }, [bm]);
+  } catch (e) { inflight = false; }
+}
+function trackLoop() {
+  const v = $('cam');
+  if (gesturesOn && v.currentTime !== lastVideoTime && v.readyState >= 2 && !document.body.classList.contains('mini')) {
+    if (worker && workerReady) {
+      if (!inflight) { lastVideoTime = v.currentTime; sendFrame(v); }
+    } else if (hl && !worker) {
+      lastVideoTime = v.currentTime;
+      const t0 = performance.now();
+      const res = hl.detectForVideo(v, t0);
+      onHands(res.landmarks || []);
+      perf.det.push(performance.now() - t0);
+    }
+  }
+  requestAnimationFrame(trackLoop);
+}
+
+function handleHand(lm, keepDraw) {
+  const now = performance.now();
+  if (!lm) {
+    cur.classList.remove('on', 'pinch', 'charge'); setHover(null); pinching = false; dragCard = null; palmSince = fistSince = 0;
+    if (overWeb) { overWeb = false; wsSend({ type: 'panel_cursor', on: false }); }
+    handSeen = false; fx.x = fy.x = null; tipOff = null;
+    if (scrolling) { scrolling = false; scrollVel(0, true); } scrollOn = scrollOff = 0; return;
+  }
+  const size = dist(lm[0], lm[9]);
+  const ext = (tip, pip) => dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]) * 1.12;
+  const fingers = [ext(8, 6), ext(12, 10), ext(16, 14), ext(20, 18)];
+  const nExt = fingers.filter(Boolean).length;
+  const pinchD = dist(lm[4], lm[8]) / size;
+
+  // cursor = palm + fingertip offset. The palm hardly moves when you pinch, and the offset freezes while the
+  // fingers close, so pinching clicks exactly where you were pointing instead of dragging the cursor along
+  const palmC = { x: (lm[0].x + lm[5].x + lm[9].x + lm[13].x + lm[17].x) / 5, y: (lm[0].y + lm[5].y + lm[9].y + lm[13].y + lm[17].y) / 5 };
+  const A = videoToScreen(palmC), I = videoToScreen(lm[8]);
+  const want = { x: I.x - A.x, y: I.y - A.y };
+  if (!tipOff) tipOff = want;
+  else if (!pinching && pinchD > 0.62) { const k = pinchD > 0.8 ? 0.6 : 0.25; tipOff.x += (want.x - tipOff.x) * k; tipOff.y += (want.y - tipOff.y) * k; }
+  const p = { x: Math.max(0, Math.min(innerWidth - 1, A.x + tipOff.x)), y: Math.max(0, Math.min(innerHeight - 1, A.y + tipOff.y)) };
+  const t = now / 1000;
+  T.x = fx.filter(p.x, t); T.y = fy.filter(p.y, t); // jitter-free target; the render loop glides the dot to it
+  handSeen = true;
+  cur.classList.add('on');
+  swipeCheck(A, t, nExt, pinchD);
+
+  // pinch with hysteresis
+  const wasPinch = pinching;
+  if (!pinching && pinchD < 0.28) pinching = true;
+  else if (pinching && pinchD > 0.42) pinching = false;
+  cur.classList.toggle('pinch', pinching);
+
+  // two fingers up (index + middle, others folded): scroll like dragging a page on a trackpad.
+  // Hand up = content moves up. Velocity-based, 60 fps, with momentum; the pose needs 2 frames to start and
+  // 4 frames gone to stop, so a flickering detection doesn't stop and restart it.
+  // strict pose: index + middle clearly straight, ring + pinky clearly curled. Fast hand motion blurs the
+  // camera image and fakes this pose for a frame or two, so it must hold for 4 frames to start, and any
+  // 2 frames without it (or a mostly sideways sweep) end it.
+  const strong = (tip, pip) => dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]) * 1.22;
+  const curled = (tip, pip) => dist(lm[tip], lm[0]) < dist(lm[pip], lm[0]) * 1.02;
+  const twoUp = strong(8, 6) && strong(12, 10) && curled(16, 14) && curled(20, 18) && pinchD > 0.45;
+  if (twoUp) { scrollOn++; scrollOff = 0; } else { scrollOff++; scrollOn = 0; }
+  if (!scrolling && scrollOn >= 4) { scrolling = true; scrollPrev = null; fsy.x = null; }
+  else if (scrolling && scrollOff >= 2) { scrolling = false; scrollVel(0, true); }
+  if (scrolling) {
+    const y = fsy.filter(A.y, t);
+    if (scrollPrev) {
+      const dt = Math.max(0.016, t - scrollPrev.t);
+      const vx = (A.x - scrollPrev.x) / dt, vy = (A.y - scrollPrev.ry) / dt;
+      if (Math.abs(vx) > innerWidth * 0.8 && Math.abs(vx) > Math.abs(vy) * 2) { scrolling = false; scrollOn = 0; scrollVel(0, true); }
+      else {
+        const v = -((y - scrollPrev.y) / dt) * 2.6;               // px/s; hand up -> positive -> scroll down
+        scrollVel(Math.abs(v) < 40 ? 0 : v, false);
+      }
+    }
+    scrollPrev = { y, ry: A.y, x: A.x, t };
+  }
+  cur.classList.toggle('scroll', scrolling);
+
+  // over the in-app website: show the dot there (the page sits above this layer) and forward pinches as clicks
+  const nowOverWeb = inWeb(P.x, P.y);
+  if (nowOverWeb) {
+    overWeb = true;
+    cur.classList.remove('on');
+    setHover(null);
+    if (pinching && !wasPinch) wsSend({ type: 'panel_click', x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y) });
+  } else if (overWeb) { overWeb = false; wsSend({ type: 'panel_cursor', on: false }); }
+
+  const el = nowOverWeb ? null : hitAt(P.x, P.y);
+  if (!pinching) setHover(el);
+  if (pinching && !wasPinch && !nowOverWeb) {
+    const card = document.elementFromPoint(P.x, P.y)?.closest('.card');
+    if (el && el.classList.contains('app') && el.closest('.rail')) startIconDrag(el);
+    else if (el) el.click();
+    else if (card && card.id === 'music') { const b = nearestBtn(card, P.x, P.y); if (b) b.click(); }  // the player never drags
+    else if (card) { dragCard = card; const r = card.getBoundingClientRect(); dragOff = { x: P.x - r.left, y: P.y - r.top }; }
+  }
+  if (pinching && dragCard) {
+    dragCard.style.position = 'fixed'; dragCard.style.width = dragCard.offsetWidth + 'px';
+    dragCard.style.left = P.x - dragOff.x + 'px'; dragCard.style.top = P.y - dragOff.y + 'px';
+    document.body.appendChild(dragCard);
+  }
+  if (!pinching) dragCard = null;
+  if (iconDrag) { if (pinching) moveIconDrag(); else endIconDrag(); }
+
+  // held gestures: open palm = talk, fist = stop
+  if (now < gestureCool) return;
+  const palm = nExt === 4 && pinchD > 0.6;
+  const fist = nExt === 0 && pinchD > 0.25;
+  palmSince = palm ? palmSince || now : 0;
+  fistSince = fist ? fistSince || now : 0;
+  cur.classList.toggle('charge', !!(palmSince || fistSince));
+  if (palmSince && now - palmSince > 700) {
+    palmSince = 0; gestureCool = now + 1500; cur.classList.remove('charge');
+    if (!['LISTENING', 'TRANSCRIBING'].includes(state)) listen(); // palm only starts; silence or a fist ends it
+  } else if (fistSince && now - fistSince > 650) {
+    fistSince = 0; gestureCool = now + 1500; cur.classList.remove('charge');
+    if (state === 'READY') closeAll(); else stopAll();
+  }
+}
+
+// ---------------- toggles: gestures on/off, "Cash" wake word on/off (saved) ----------------
+let gesturesOn = true;
+function applyToggles(s) {
+  gesturesOn = s.gestures !== false;
+  $('tgGest').classList.toggle('on', gesturesOn);
+  $('tgWake').classList.toggle('on', s.wake_word !== false);
+  if (!gesturesOn) handleHand(null);
+  $('hint').style.display = gesturesOn ? '' : 'none';
+}
+async function saveSetting(k, v) {
+  const s = await (await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ [k]: v }) })).json();
+  applyToggles(s);
+  notify(k === 'gestures' ? 'Hand gestures' : 'Wake word “Cash”', v ? 'On' : 'Off');
+}
+$('tgGest').onclick = () => saveSetting('gestures', !$('tgGest').classList.contains('on'));
+$('tgWake').onclick = () => saveSetting('wake_word', !$('tgWake').classList.contains('on'));
+addEventListener('keydown', (e) => { if (document.activeElement !== $('askIn') && (e.key === 'g' || e.key === 'G')) $('tgGest').click(); });
+
+// ---------------- boot ----------------
+setStatus('READY');
+toggleToday();
+initCamera();
+setTimeout(async () => {
+  const s = await (await fetch('/api/settings')).json();
+  applyToggles(s);
+  notify('Cash', `Good to see you, ${s.name}. Say “Cash”, hold up your palm, or press space to talk.`);
+}, 900);

@@ -1,0 +1,91 @@
+# Cash — features and changes
+
+## Round 11 (18 Dec) — from Roamies, plus your requests
+- Apple's on-device speech recognition (Indian English model, built into macOS): words appear live as you speak and the text is ready ~0.1-0.3 s after you stop. Whisper stays as the automatic backup.
+- Show me how: ask "how do I ... in <app>?" and Cash rings the exact button on your real screen, says the step, waits for your click, checks it worked, then shows the next one. It guides; it doesn't click for you unless you ask.
+- Drawn explanations: Cash draws diagrams, charts, timelines and labelled figures in glowing cards while it explains ("draw that", "clear it").
+- Spotify song list: ☰ on the player switches to the playlist's songs; scroll (two fingers or mouse) and pinch one to play it. ♪ switches back.
+- The Spotify player only closes with its ✕: a missed pinch no longer drags it away, swipes and "close everything" leave it, and "bring up the player" brings it back.
+
+## Round 10 (18 Dec) — Spotify, plus polish
+- Spotify inside Cash: say "play some music" and Cash shows your playlists as a grid and asks which one. Answer by name ("Gym Bangers"), by position ("the second one"), or pinch a tile.
+- Spotify player card: album art, song, artist, live progress, and previous / play-pause / next. Voice: "pause", "next song", "previous", "resume", or "play my <playlist> playlist" directly.
+- First time: Cash opens the Spotify login in the panel; you log in once and it stays logged in.
+- Talking to Cash pauses the music; it picks up again when Cash has answered (unless you changed the music yourself).
+- Closing the player (✕, swipe, "close everything") stops the music with it.
+- Your playlist names load at startup, so "play The 4" works straight away and the picker opens instantly.
+- Fixed: your library now loads (Spotify's new layout has no links, so Cash reads the items' IDs); song, artist and cover come from the media info macOS uses for Now Playing.
+- Fixed: Cash ignored "play some music" after it had said those words itself (the echo filter now only acts while Cash is speaking, and never on a command).
+- Fixed: "Claude hit a snag" when Cash looked at a busy screen (screenshots were too large for the connection; now JPEG, ~5x smaller, with a bigger limit).
+- Sites you open stay alive in the background (last 3), so reopening WhatsApp, Gmail or Claude is instant and keeps your place; videos pause when hidden.
+
+## Round 9 (18 Dec) — hearing you better
+- More careful transcription (beam search): weighs several readings before choosing; no slower.
+- Vocabulary priming: the speech model expects your name and app names ("Arman", "WhatsApp", "VS Code"…), so they stop turning into "Armin" or "What's that".
+- Forgiving app names: "open what's app", "open you tube", "open git hub", "open cloud" and near-misses still open the right thing.
+
+## Round 8 (18 Dec) — smoothness only
+- Hand tracking moved to a background worker. Before: ~37 fps with 9% of frames dropped, because detection blocked the screen. After: a steady 60 fps (0-1 dropped frames per 600; about 1% with a video playing in the panel).
+- Cursor keeps up with your finger better: the smoothing filter opens up faster when your hand moves, and the dot glides with a frame-rate-independent ~22 ms lag (was ~28 ms and varied with frame drops).
+- Falls back to the old tracking automatically if the background worker can't start.
+
+## Round 7 (18 Dec) — Orbit "Day 3" features
+- Agent windows: each runs its own Claude session in parallel with Cash and the other windows. Live progress ("Finding startups · 3 / 10") with a progress bar, results list that fills in, drafts that type themselves out, and a ✓ summary that Cash speaks when it's done.
+- Draw a window in the air: pinch with BOTH hands and pull them apart; let go and the window starts listening for its task. Or say "Cash, in a new window, …" / "new agent: …".
+- Voice confirmation: windows never send or post on their own. They stop at a pill like Say "Send those out"; saying it (or pinching the pill) continues that window. Emails become ready-to-send Gmail drafts you open from the window.
+- Swipe away: a quick sideways sweep of an open hand flings the card or window under it off screen (and stops its agent).
+- Live captions: your words appear under the waveform while you speak, and inside a window that's listening.
+- Two hands tracked (needed for drawing windows); the cursor stays on the hand that was already pointing.
+
+## Round 6 (18 Dec) — speed, after studying the Orbit video
+- Instant commands, no Claude round trip: open any app or site, close/back/reload/expand/shrink/scroll the panel, close everything, stop, gestures or wake word on/off, play/pause/next/previous, volume up/down/set/mute, time and date. Opening an app went from ~9-14 s to under 0.1 s. Anything else still goes to Claude.
+- Cash decides you've finished talking after 1.1 s of silence (was 1.8 s); "Cash, …" commands after 0.9 s.
+- Grab-and-pull, like Orbit: pinch an app icon, pull it out of the rail (it grows as it comes toward you, the rails dim and the cursor becomes a ring), let go to open it with a burst. A pinch without pulling still opens it as before.
+- The status word briefly names what just opened (YOUTUBE, GMAIL…), as Orbit does.
+- Scrolling rebuilt: two fingers up scrolls like a trackpad (hand up = page moves up), smooth 60 fps, follows your hand's speed and glides to a stop. Works on sites in the panel and on Cash's cards. The cursor turns into a pill while scrolling. Scroll mode only starts on a clear, held two-finger pose (fast hand movement no longer triggers it and freezes the cursor).
+- Performance meter in the log (hand-tracking time and dropped frames) to find the next smoothness fix.
+
+## Round 5 (18 Dec)
+- Logins now persist: sites in the panel (Claude, Gmail, WhatsApp, X…) stay signed in after you quit and reopen Cash. The window library was wiping all website data on every launch.
+- Cash waits a moment on quit so the latest logins are saved to disk.
+- WhatsApp opens as WhatsApp Web inside Cash (icon and "Cash, open WhatsApp").
+- Steady pinch: the cursor follows your palm plus a fingertip offset that freezes as your fingers close, so pinching clicks where you pointed instead of jumping.
+- Edges: even cursor speed all the way to the window edge (no slow-down zone, smaller dead band), so the edges no longer feel magnetic.
+
+## Round 4 (17 Dec, night)
+- Global hotkey ⌃⌥Space (Control-Option-Space): from any app, brings Cash forward (even if minimised) and starts listening.
+- Clipboard: "fix the spelling of what I copied", "summarise what I copied", "translate this"; Cash can put results back on the clipboard for you to paste.
+- Quick notes: "Cash, take a note: …", "show my notes", "delete the ramen note". Notes card that updates in place.
+- "Brief me" / "Good morning": date, weather, to-dos, timers and notes in a short spoken briefing.
+
+## Round 3 (17 Dec, evening)
+- Panel control without the mouse: Claude clicks buttons by their text ("Accept all", "Continue") and types into fields ("Email") directly in the in-app site. Instant, no screenshots.
+- Timers and reminders: "Cash, set a timer for 10 minutes" / "remind me in an hour to call mum". Live countdown chip top-right; Cash speaks when it fires. List and cancel by voice.
+- Weather: "Cash, what's the weather?" (or in any city) shows a weather card: temperature, feels-like, high/low, rain chance, wind.
+- Long-term memory: "Cash, remember that my gym days are Mon/Wed/Fri". Kept across restarts; "forget ..." removes it.
+- "What's new?" / "What can you do?": Cash reads this changelog.
+
+## Round 2 (17 Dec, afternoon)
+- Panel controls by voice: close, back, reload, expand, shrink.
+- Claude reads the page in the panel instantly ("what's on this page?").
+- Knows the time and date with no lookup.
+- Long first sentences start speaking at the first comma (faster first words).
+- Cursor over the in-app site moves at full 60fps.
+- Permission prompts limited to once a day; the app bundle stays stable so macOS keeps your approvals.
+
+## Round 1 (17 Dec)
+- Everything opens inside Cash: VS Code (vscode.dev), WhatsApp, Discord, Claude, Drive, Gmail, X, YouTube, GitHub, plus Slack, Notion, Figma, Spotify, Docs, Sheets, Calendar, Telegram, LinkedIn and more by voice.
+- ⤢ expand button for a near-full-window panel (coding apps open expanded).
+- Claude can see and work inside the panel while Cash stays on screen.
+- Screenshots fixed (closing the window now fully quits Cash).
+- Crackle-free voice: one continuous audio stream, soft fades between sentences.
+- Speaks while Claude is still writing: first word about 3 seconds after you ask.
+- Connects to Claude at launch (no warm-up pause on the first command).
+
+## Core
+- JARVIS-style UI: live camera, glass cards, app rails, waveform, status word.
+- Hand gestures: fingertip cursor, pinch to click/drag, two fingers to scroll, open palm to talk, fist to stop. Toggle with G or the switch.
+- Wake word "Cash" (toggle in the top-right).
+- Local voice: Kokoro (speech) and Whisper (listening) on your Mac.
+- Claude (Sonnet 5.5) brain with computer use, to-dos, Apple Music, cards and notifications.
+- Mini mode while Claude controls other apps.

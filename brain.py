@@ -1,0 +1,694 @@
+"""Cash's brain: Claude through the Claude Agent SDK (your Claude Code login), with Cash's own tools."""
+import asyncio
+import json
+import os
+import time
+import uuid
+
+from claude_agent_sdk import (
+    StreamEvent,
+    AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage, TextBlock, ToolUseBlock,
+    create_sdk_mcp_server, tool,
+)
+
+import computer as cu
+
+import re
+SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]]*\s+(?=[A-Z0-9\"'(])")  # end of a sentence followed by the next one
+
+DATA = os.path.expanduser("~/Library/Application Support/Cash")
+TODOS = os.path.join(DATA, "todos.json")
+SETTINGS = os.path.join(DATA, "settings.json")
+
+DEFAULT_SETTINGS = {"model": "claude-sonnet-5-5", "voice": "bm_george", "speed": 1.08, "name": "",
+                    "gestures": True, "wake_word": True, "perm_prompted": {}, "spotify_last": None}
+
+
+WEB_APPS = {  # app name -> (web version, open the panel wide)
+    "visual studio code": ("https://vscode.dev", True), "vs code": ("https://vscode.dev", True),
+    "vscode": ("https://vscode.dev", True), "code": ("https://vscode.dev", True),
+    "whatsapp": ("https://web.whatsapp.com", True), "discord": ("https://discord.com/app", True),
+    "claude": ("https://claude.ai", True), "chatgpt": ("https://chatgpt.com", True),
+    "slack": ("https://app.slack.com", True), "notion": ("https://www.notion.so", True),
+    "figma": ("https://www.figma.com", True), "spotify": ("https://open.spotify.com", True),
+    "gmail": ("https://mail.google.com", True), "mail": ("https://mail.google.com", True),
+    "google drive": ("https://drive.google.com", True), "drive": ("https://drive.google.com", True),
+    "google docs": ("https://docs.google.com", True), "docs": ("https://docs.google.com", True),
+    "google sheets": ("https://sheets.google.com", True), "sheets": ("https://sheets.google.com", True),
+    "google slides": ("https://slides.google.com", True), "calendar": ("https://calendar.google.com", True),
+    "google calendar": ("https://calendar.google.com", True), "youtube": ("https://youtube.com", False),
+    "x": ("https://x.com", False), "twitter": ("https://x.com", False), "github": ("https://github.com", True),
+    "instagram": ("https://instagram.com", False), "linkedin": ("https://linkedin.com", True),
+    "telegram": ("https://web.telegram.org", True), "messenger": ("https://messenger.com", True),
+    "canva": ("https://canva.com", True), "trello": ("https://trello.com", True), "netflix": ("https://netflix.com", True),
+}
+
+
+MEMORY = os.path.join(DATA, "memory.json")
+NOTES = os.path.join(DATA, "notes.json")
+
+
+def load_json(path, default):
+    try:
+        return json.load(open(path))
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    json.dump(data, open(path, "w"), indent=1)
+
+
+def load_memory():
+    try:
+        return json.load(open(MEMORY))
+    except (OSError, ValueError):
+        return []
+
+
+def save_memory(items):
+    json.dump(items, open(MEMORY, "w"), indent=1)
+
+
+def memory_prompt():
+    mem = load_memory()
+    return ("\n\nWhat you remember about the user (from earlier conversations):\n" +
+            "\n".join("- " + m for m in mem)) if mem else ""
+
+
+def web_version(name):
+    n = name.lower().strip().removesuffix(".app")
+    return WEB_APPS.get(n)
+
+
+def save_settings(changes):
+    s = settings()
+    s.update({k: v for k, v in changes.items() if k in DEFAULT_SETTINGS})
+    with open(SETTINGS, "w") as f:
+        json.dump(s, f, indent=2)
+    return s
+
+
+def settings():
+    s = dict(DEFAULT_SETTINGS)
+    try:
+        with open(SETTINGS) as f:
+            s.update(json.load(f))
+    except FileNotFoundError:
+        with open(SETTINGS, "w") as f:
+            json.dump(s, f, indent=2)
+    return s
+
+
+def load_todos():
+    try:
+        with open(TODOS) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+
+def save_todos(t):
+    with open(TODOS, "w") as f:
+        json.dump(t, f, indent=2)
+
+
+SYSTEM = """You are Cash, {name}'s personal AI assistant on their Mac, in the spirit of JARVIS: composed, sharp, \
+a little dry wit, never servile. You are spoken aloud by a voice model, so:
+- Keep spoken replies SHORT: one to three sentences unless asked for detail. No markdown, lists, emoji or URLs in \
+spoken text. Say numbers and times naturally.
+- For anything long or visual (a list, a summary, steps, code), call show_card and speak only a one-line summary.
+- "How do I ...?" about an app on screen (show me how, where is, walk me through): DON'T do it for them. Take a \
+screenshot, then guide_step one step at a time (ring the exact control, one short instruction like "Click File"). \
+After each click take a new screenshot and check it worked before the next step; if they clicked elsewhere, \
+re-ring it. Mark the final step last=true. Only do it yourself (click/type tools) if they ask you to.
+- When explaining how something works, or anything easier to see than hear (a process, a comparison, numbers, \
+history, a structure, maths, geometry, a machine or organism), ALSO draw it with show_visual while you talk. Pick the \
+form that fits: flowchart, table, bar/line chart, timeline, labelled diagram, worked steps, or a slowly turning model \
+(<animateTransform>). Style: transparent background, glowing cyan ink (#78ffe2, #5ac8fa), white labels, \
+font-family system-ui, 14-18px text, generous spacing, viewBox about 480x320. Keep it simple and readable. If asked \
+about what's on screen, look first (screenshot or panel_read), then draw. "Clear it" means clear_visuals.
+
+You can control the Mac:
+- Music is Spotify, played inside Cash: if asked to play music, say "Say 'play some music' and I'll show your \
+playlists." Do not use Apple Music.
+- Prefer the fast tools first: open_app, show_web, applescript (volume, Finder, system things), \
+and todo tools.
+- {name} wants everything to open INSIDE Cash: open_app puts apps with a web version (VS Code = vscode.dev, \
+WhatsApp, Discord, Claude, Gmail...) in Cash's panel. Use open_url (external browser) only if asked.
+- Each message starts with the local [day time]; use it directly for time questions.
+- In the panel, use panel_act (click by text, type into fields) instead of screenshots and clicks: it is \
+instant. Use panel_act 'list' if unsure what's on the page. Fall back to screenshot+click only if it fails.
+- Clipboard: clipboard_read for "what I copied", clipboard_write to hand text back. Notes: note_add/list/remove.
+- "Brief me" / "good morning": call weather, todo_list, list_timers and note_list together, then give a warm \
+3-4 sentence spoken briefing (date, weather, what's on the list, anything notable). Keep it tight.
+- Timers/reminders: set_timer. Weather: weather (shows a card). Lasting facts: remember / forget.
+- Use panel_read to see what's in Cash's panel and panel_control to close/back/expand it (no clicking needed).
+- When Cash's panel is open, Cash stays on screen: screenshots show the panel and you can click and type into \
+it like any app (e.g. type code in vscode.dev). To type in VS Code: open it, screenshot, click into the editor, \
+type_text.
+- For anything that needs seeing and clicking inside apps, use computer use: take a screenshot, act with \
+click/type_text/key/scroll, then take another screenshot to check the result. Coordinates are pixels in the \
+LATEST screenshot. Cash's own window shrinks into a small orb in the top-right corner while you work: ignore it.
+- Before anything irreversible (sending a message or email, buying, deleting, posting), stop and ask {name} \
+to confirm out loud. Never type passwords or payment details.
+Today is {today}."""
+
+
+class Brain:
+    def __init__(self, emit):
+        self.emit = emit  # async fn(dict) -> sends an event to the UI
+        self.client = None
+        self.lock = asyncio.Lock()
+        self.mini = False
+        self.interrupted = False
+        self.panel_open = False  # a site/app is open in Cash's panel (set by the app)
+        self.on_front = None
+        self.on_panel_read = None
+        self.on_panel_act = None
+        self.timers = {}  # id -> (task, label, due time)
+
+    def timer_list(self):
+        return [{"label": l, "left": max(0, int(due - time.time()))} for _, l, due in self.timers.values()]
+        self.on_mini = None  # fn(bool) set by app: shrink/restore the window
+        import overlay as overlay_mod
+        self.overlay = overlay_mod.Overlay()
+
+    # ---------- tools ----------
+    def _tools(self):
+        emit = self.emit
+        brain = self
+
+        def ok(text):
+            return {"content": [{"type": "text", "text": text}]}
+
+        asked = set()
+
+        def need(kind):
+            """None if Cash has the permission; otherwise an explanation for Claude (and macOS's prompt, once)."""
+            granted = cu.can_see() if kind == "screen" else cu.can_control()
+            if granted:
+                return None
+            # prompt at most once a day per permission (it used to re-prompt on every launch)
+            stamps = settings().get("perm_prompted", {})
+            if kind not in asked and time.time() - stamps.get(kind, 0) > 86400:
+                asked.add(kind)
+                stamps[kind] = time.time()
+                save_settings({"perm_prompted": stamps})
+                cu.ask_permission(kind)
+            name = "Screen Recording" if kind == "screen" else "Accessibility"
+            extra = " After switching it on, Cash must be quit and reopened." if kind == "screen" else ""
+            return ok(f"PERMISSION MISSING: Cash does not have macOS {name} permission, so this action cannot work. "
+                      f"System Settings has been opened at Privacy & Security > {name}. Tell the user, in one short "
+                      f"sentence, to switch on Cash there.{extra} Do not retry until they say it's done.")
+
+        async def go_mini():
+            if brain.panel_open:  # work inside Cash's own panel: keep Cash on screen and in front
+                if brain.on_front:
+                    brain.on_front()
+                    await asyncio.sleep(0.15)
+                return
+            if not brain.mini and brain.on_mini:
+                brain.mini = True
+                brain.on_mini(True)
+                await emit({"type": "mini", "on": True})
+                await asyncio.sleep(0.6)
+
+        @tool("guide_step", "Show-me-how: ring the exact spot to press on the real screen, with the step written "
+              "beside it, say the step, then WAIT for the user's own click (up to 90 s). x, y in screenshot pixels "
+              "from your latest screenshot (the centre of the control); size: the control's rough radius in "
+              "screenshot px (12-60). Returns where they clicked. last=true for the final step (shows it, no wait).",
+              {"x": float, "y": float, "size": float, "step": str, "last": bool})
+        async def guide_step(args):
+            if (r := need("screen")):
+                return r
+            await go_mini()
+            sc = cu._scale
+            x, y = args["x"] * sc, args["y"] * sc
+            rad = max(16.0, min(70.0, float(args.get("size") or 24) * sc + 10))
+            brain.overlay.show(x, y, rad, args["step"])
+            await emit({"type": "say", "text": args["step"]})
+            await emit({"type": "tool", "name": "Showing you how"})
+            if args.get("last"):
+                await asyncio.sleep(6)
+                brain.overlay.clear()
+                return ok("final step shown")
+            loop = asyncio.get_running_loop()
+            hit = await brain.overlay.wait_click(loop, 90)
+            brain.overlay.clear()
+            if hit is None:
+                return ok("no click within 90 s; the user may be stuck: rephrase the step or ask")
+            cx, cy = hit[0] / sc, hit[1] / sc
+            on = ((cx - args["x"]) ** 2 + (cy - args["y"]) ** 2) ** 0.5 <= max(30, args.get("size") or 24) * 1.6
+            await asyncio.sleep(0.7)  # let the app react before you look again
+            return ok(f"user clicked at ({cx:.0f}, {cy:.0f}) {'on the ringed spot' if on else 'somewhere else'}. "
+                      "Take a new screenshot before the next step.")
+
+        @tool("screenshot", "Take a screenshot of the main display. Returns the image; use its pixel coordinates "
+              "for clicks.", {})
+        async def screenshot(args):
+            if (r := need("screen")):
+                return r
+            await go_mini()
+            b64, w, h = await asyncio.to_thread(cu.screenshot_b64)
+            await emit({"type": "tool", "name": "Looking at the screen"})
+            return {"content": [{"type": "image", "data": b64, "mimeType": "image/jpeg"},
+                                {"type": "text", "text": f"Screenshot {w}x{h}px."}]}
+
+        @tool("click", "Click at (x, y) in screenshot pixels. button: left|right. count: 1 or 2.",
+              {"x": int, "y": int, "button": str, "count": int})
+        async def click(args):
+            if (r := need("control")):
+                return r
+            await go_mini()
+            await asyncio.to_thread(cu.click, args["x"], args["y"], args.get("button") or "left",
+                                    int(args.get("count") or 1))
+            await emit({"type": "tool", "name": "Clicking"})
+            await asyncio.sleep(0.4)
+            return ok("clicked")
+
+        @tool("move_mouse", "Move the pointer to (x, y) in screenshot pixels.", {"x": int, "y": int})
+        async def move_mouse(args):
+            if (r := need("control")):
+                return r
+            await go_mini()
+            await asyncio.to_thread(cu.move, args["x"], args["y"])
+            return ok("moved")
+
+        @tool("drag", "Drag with the left button from (x1,y1) to (x2,y2), screenshot pixels.",
+              {"x1": int, "y1": int, "x2": int, "y2": int})
+        async def drag(args):
+            if (r := need("control")):
+                return r
+            await go_mini()
+            await asyncio.to_thread(cu.drag, args["x1"], args["y1"], args["x2"], args["y2"])
+            return ok("dragged")
+
+        @tool("scroll", "Scroll at (x, y). dy: lines, negative = down. dx: lines, negative = right.",
+              {"x": int, "y": int, "dy": int, "dx": int})
+        async def scroll(args):
+            if (r := need("control")):
+                return r
+            await go_mini()
+            await asyncio.to_thread(cu.scroll, args["x"], args["y"], args.get("dy") or 0, args.get("dx") or 0)
+            return ok("scrolled")
+
+        @tool("type_text", "Type text into the focused field.", {"text": str})
+        async def type_text(args):
+            if (r := need("control")):
+                return r
+            await go_mini()
+            await asyncio.to_thread(cu.type_text, args["text"])
+            await emit({"type": "tool", "name": "Typing"})
+            return ok("typed")
+
+        @tool("key", "Press a key or combo, e.g. 'return', 'cmd+t', 'cmd+shift+4', 'escape', 'down'.",
+              {"combo": str})
+        async def key(args):
+            if (r := need("control")):
+                return r
+            await go_mini()
+            try:
+                await asyncio.to_thread(cu.key, args["combo"])
+            except ValueError as e:
+                return ok(f"error: {e}")
+            return ok("pressed")
+
+        @tool("wait", "Wait a number of seconds (max 10) for something to load.", {"seconds": float})
+        async def wait(args):
+            await asyncio.sleep(min(10, float(args.get("seconds") or 1)))
+            return ok("waited")
+
+        @tool("open_app", "Open an app. Apps that have a web version (VS Code, WhatsApp, Discord, Claude, Slack, "
+              "Gmail, Drive, Docs, Sheets, Notion, Figma, Spotify, ChatGPT...) open INSIDE Cash's panel. Set native=true "
+              "only if the user explicitly asks for the desktop app.", {"name": str, "native": bool})
+        async def open_app(args):
+            name = args["name"]
+            web = None if args.get("native") else web_version(name)
+            if web:
+                url, wide = web
+                await emit({"type": "web", "url": url, "title": name, "wide": wide})
+                return ok(f"opened {name} ({url}) inside Cash's panel. It is visible in screenshots and you can "
+                          f"click and type in it.")
+            r = await asyncio.to_thread(cu.subprocess.run, ["open", "-a", name], capture_output=True, text=True)
+            await emit({"type": "launch", "name": name})
+            return ok(r.stderr.strip() or f"opened {name} as a separate Mac app")
+
+        @tool("open_url", "Open a URL in the default browser.", {"url": str})
+        async def open_url(args):
+            url = args["url"]
+            if not url.startswith(("http://", "https://")):
+                url = "https://" + url
+            await asyncio.to_thread(cu.subprocess.run, ["open", url])
+            return ok(f"opened {url}")
+
+        @tool("show_web", "Open a website INSIDE Cash's own window (a panel beside the user). Prefer this over "
+              "open_url when the user wants to see or read something (X, YouTube, GitHub, Gmail, any page).",
+              {"url": str, "title": str, "wide": bool})
+        async def show_web(args):
+            await emit({"type": "web", "url": args["url"], "title": args.get("title") or "", "wide": bool(args.get("wide"))})
+            return ok("opened in Cash's panel. It is visible in screenshots and you can click and type in it.")
+
+        @tool("panel_read", "Read the text of the page open in Cash's panel (title, URL and visible text). Much faster "
+              "than a screenshot: use it to answer questions about what is in the panel.", {})
+        async def panel_read(args):
+            if not brain.panel_open or not brain.on_panel_read:
+                return ok("No panel is open.")
+            try:
+                return ok(await asyncio.wait_for(brain.on_panel_read(), 6))
+            except asyncio.TimeoutError:
+                return ok("The page did not answer in time.")
+
+        @tool("panel_act", "Act directly on the page in Cash's panel, no screenshot or mouse needed (fast, reliable). "
+              "action: 'click' (target = the button/link's visible text or label, e.g. 'Accept all', 'Continue'), "
+              "'type' (target = the field's label/placeholder, e.g. 'Email', or '' for the focused field; text = what "
+              "to type; submit = press Enter), 'list' (list the page's buttons, links and fields). Prefer this over "
+              "screenshot+click for anything in the panel.", {"action": str, "target": str, "text": str, "submit": bool})
+        async def panel_act(args):
+            if not brain.panel_open or not brain.on_panel_act:
+                return ok("No panel is open.")
+            try:
+                return ok(await asyncio.wait_for(brain.on_panel_act(args.get("action", "click"), args.get("target", ""),
+                                                                    args.get("text", ""), bool(args.get("submit"))), 8))
+            except asyncio.TimeoutError:
+                return ok("The page did not answer in time.")
+
+        @tool("set_timer", "Set a timer or reminder. Cash speaks and shows it when it fires. seconds from now.",
+              {"seconds": float, "label": str})
+        async def set_timer(args):
+            secs = max(1.0, float(args["seconds"]))
+            label = args.get("label") or "Timer"
+            tid = uuid.uuid4().hex[:6]
+
+            async def fire():
+                await asyncio.sleep(secs)
+                brain.timers.pop(tid, None)
+                await emit({"type": "notify", "title": "⏰ " + label, "text": "Time's up"})
+                await emit({"type": "say", "text": (f"{settings()['name']}, {label}." if settings()['name'] else f"{label}.") if label != "Timer" else "Your timer is done."})
+                if not brain.lock.locked():  # don't reset the status in the middle of an answer
+                    await emit({"type": "done"})
+            brain.timers[tid] = (asyncio.create_task(fire()), label, time.time() + secs)
+            await emit({"type": "timers", "items": brain.timer_list()})
+            return ok(f"timer set for {secs:.0f}s ({label})")
+
+        @tool("list_timers", "List running timers and reminders.", {})
+        async def list_timers(args):
+            return ok(json.dumps(brain.timer_list()) if brain.timers else "No timers running.")
+
+        @tool("cancel_timer", "Cancel timers whose label contains `label` ('' cancels all).", {"label": str})
+        async def cancel_timer(args):
+            want = (args.get("label") or "").lower()
+            n = 0
+            for tid, (task, label, _) in list(brain.timers.items()):
+                if want in label.lower():
+                    task.cancel(); brain.timers.pop(tid); n += 1
+            await emit({"type": "timers", "items": brain.timer_list()})
+            return ok(f"cancelled {n}")
+
+        @tool("weather", "Current weather and today's forecast. place: a city, or '' for where the user is. "
+              "Shows a weather card; then say one short sentence.", {"place": str})
+        async def weather(args):
+            import aiohttp
+            place = (args.get("place") or "").strip()
+            try:
+                import ssl, certifi
+                conn = aiohttp.TCPConnector(ssl=ssl.create_default_context(cafile=certifi.where()))
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8), connector=conn) as http:
+                    async with http.get("https://wttr.in/" + place.replace(" ", "+"), params={"format": "j1"},
+                                        headers={"User-Agent": "curl/8"}) as r:
+                        d = await r.json(content_type=None)
+            except Exception as e:
+                return ok(f"weather lookup failed: {e}")
+            c = d["current_condition"][0]
+            area = d.get("nearest_area", [{}])[0]
+            name = place.title() or (area.get("areaName", [{}])[0].get("value", "Here"))
+            day = d["weather"][0]
+            desc = c["weatherDesc"][0]["value"]
+            rain = max(int(h.get("chanceofrain", 0)) for h in day.get("hourly", [{"chanceofrain": 0}]))
+            await emit({"type": "weather", "place": name, "temp": c["temp_C"], "feels": c["FeelsLikeC"], "desc": desc,
+                        "high": day["maxtempC"], "low": day["mintempC"], "rain": rain, "humidity": c["humidity"],
+                        "wind": c["windspeedKmph"]})
+            return ok(f"{name}: {c['temp_C']}°C (feels {c['FeelsLikeC']}), {desc}. High {day['maxtempC']}, low "
+                      f"{day['mintempC']}, rain chance {rain}%, humidity {c['humidity']}%, wind {c['windspeedKmph']} km/h. "
+                      f"A card is shown.")
+
+        @tool("remember", "Save a lasting fact about the user or their preferences (name of friends, likes, plans). "
+              "Use when they say 'remember...' or share something clearly worth keeping.", {"fact": str})
+        async def remember(args):
+            mem = load_memory()
+            fact = args["fact"].strip()
+            if fact and fact not in mem:
+                mem.append(fact)
+                save_memory(mem)
+            return ok(f"remembered ({len(mem)} facts)")
+
+        @tool("forget", "Delete remembered facts containing `text`.", {"text": str})
+        async def forget(args):
+            mem = load_memory()
+            keep = [m for m in mem if args["text"].lower() not in m.lower()]
+            save_memory(keep)
+            return ok(f"forgot {len(mem) - len(keep)}")
+
+        @tool("clipboard_read", "Read the text the user has copied (the clipboard). Use for 'summarise what I "
+              "copied', 'translate this', 'fix the grammar of what I copied'.", {})
+        async def clipboard_read(args):
+            r = await asyncio.to_thread(cu.subprocess.run, ["pbpaste"], capture_output=True, text=True)
+            t = r.stdout
+            return ok(t[:8000] if t.strip() else "The clipboard is empty (or holds no text).")
+
+        @tool("clipboard_write", "Put text on the clipboard so the user can paste it anywhere.", {"text": str})
+        async def clipboard_write(args):
+            await asyncio.to_thread(cu.subprocess.run, ["pbcopy"], input=args["text"], text=True)
+            await emit({"type": "notify", "title": "📋 Copied", "text": args["text"][:60]})
+            return ok("copied to clipboard")
+
+        @tool("note_add", "Save a quick note (ideas, things to look up, snippets). Shows the notes card.", {"text": str})
+        async def note_add(args):
+            notes = load_json(NOTES, [])
+            notes.append({"text": args["text"].strip(), "at": time.strftime("%d %b %H:%M")})
+            save_json(NOTES, notes)
+            await emit_notes(notes)
+            return ok(f"saved ({len(notes)} notes)")
+
+        @tool("note_list", "Show and return the user's notes.", {})
+        async def note_list(args):
+            notes = load_json(NOTES, [])
+            await emit_notes(notes)
+            return ok(json.dumps(notes[-30:]) if notes else "No notes yet.")
+
+        @tool("note_remove", "Delete notes containing `text` ('' deletes none).", {"text": str})
+        async def note_remove(args):
+            want = (args.get("text") or "").lower()
+            notes = load_json(NOTES, [])
+            keep = [n for n in notes if not (want and want in n["text"].lower())]
+            save_json(NOTES, keep)
+            await emit_notes(keep)
+            return ok(f"removed {len(notes) - len(keep)}")
+
+        async def emit_notes(notes):
+            body = "\n".join(f"- {n['text']}" for n in notes[-8:]) or "No notes yet."
+            await emit({"type": "card", "id": "notes", "title": f"Notes · {len(notes)}", "body": body})
+
+        @tool("whats_new", "The list of Cash's features and what was added recently (its changelog). Use when asked "
+              "what Cash can do or what's new.", {})
+        async def whats_new(args):
+            try:
+                return ok(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "CHANGELOG.md")).read())
+            except OSError:
+                return ok("No changelog found.")
+
+        @tool("panel_control", "Control Cash's panel without clicking: action = close | back | reload | expand | shrink.",
+              {"action": str})
+        async def panel_control(args):
+            a = args["action"].lower()
+            if a not in ("close", "back", "reload", "expand", "shrink"):
+                return ok("unknown action")
+            await emit({"type": "panel", "action": a})
+            return ok(f"panel {a} done")
+
+        @tool("set_cash_setting", "Turn Cash's own features on or off: 'gestures' (hand-gesture control via the "
+              "camera) or 'wake_word' (always listening for 'Cash').", {"name": str, "on": bool})
+        async def set_cash_setting(args):
+            name = args["name"]
+            if name not in ("gestures", "wake_word"):
+                return ok("unknown setting; use gestures or wake_word")
+            s = save_settings({name: bool(args["on"])})
+            await emit({"type": "settings", "settings": s})
+            return ok(f"{name} is now {'on' if s[name] else 'off'}")
+
+        @tool("applescript", "Run an AppleScript and return its output. Good for volume ('set volume output "
+              "volume 40'), Music control, Finder, notifications, reading the frontmost app.", {"script": str})
+        async def applescript(args):
+            out = await asyncio.to_thread(cu.osascript, args["script"])
+            return ok(out or "done")
+
+        @tool("show_card", "Show a glass card in Cash's window for long or visual content. body is markdown-ish "
+              "plain text (use '- ' lines for lists).", {"title": str, "body": str})
+        async def show_card(args):
+            await emit({"type": "card", "id": uuid.uuid4().hex[:8], "title": args["title"], "body": args["body"]})
+            return ok("shown")
+
+        @tool("show_visual", "Draw an explanation as a picture in a glowing card: a diagram, flowchart, bar or line "
+              "chart, timeline, labelled figure, geometry, worked maths, or an animated model. svg is ONE complete "
+              "<svg> element you write by hand (viewBox, no scripts, no external images). Calling again with the "
+              "same title replaces that card (use it to change part of a picture). caption: one short line or ''.",
+              {"title": str, "svg": str, "caption": str})
+        async def show_visual(args):
+            svg = (args.get("svg") or "").strip()
+            i = svg.find("<svg")
+            if i < 0 or "</svg>" not in svg:
+                return ok("error: svg must contain one complete <svg>...</svg> element")
+            svg = svg[i:svg.rfind("</svg>") + 6]
+            svg = re.sub(r"<script[\s\S]*?</script>", "", svg, flags=re.I)
+            svg = re.sub(r"\son\w+\s*=\s*(\"[^\"]*\"|'[^']*')", "", svg, flags=re.I)
+            vid = re.sub(r"[^a-z0-9]+", "-", args["title"].lower()).strip("-")[:40] or "visual"
+            await emit({"type": "visual", "id": vid, "title": args["title"], "svg": svg,
+                        "caption": args.get("caption", "")})
+            return ok("shown")
+
+        @tool("clear_visuals", "Remove every picture card you drew.", {})
+        async def clear_visuals(args):
+            await emit({"type": "clear_visuals"})
+            return ok("cleared")
+
+        @tool("notify", "Show a short notification pill at the top of Cash's window.", {"title": str, "text": str})
+        async def notify(args):
+            await emit({"type": "notify", "title": args["title"], "text": args["text"]})
+            return ok("shown")
+
+        @tool("todo_list", "List today's to-dos.", {})
+        async def todo_list(args):
+            return ok(json.dumps(load_todos()))
+
+        @tool("todo_add", "Add a to-do.", {"text": str})
+        async def todo_add(args):
+            t = load_todos()
+            t.append({"id": uuid.uuid4().hex[:6], "text": args["text"], "done": False, "at": time.time()})
+            save_todos(t)
+            await emit({"type": "todos"})
+            return ok("added")
+
+        @tool("todo_done", "Mark a to-do done (or not) by id.", {"id": str, "done": bool})
+        async def todo_done(args):
+            t = load_todos()
+            for i in t:
+                if i["id"] == args["id"]:
+                    i["done"] = bool(args.get("done", True))
+            save_todos(t)
+            await emit({"type": "todos"})
+            return ok("updated")
+
+        @tool("todo_remove", "Remove a to-do by id.", {"id": str})
+        async def todo_remove(args):
+            save_todos([i for i in load_todos() if i["id"] != args["id"]])
+            await emit({"type": "todos"})
+            return ok("removed")
+
+        return [screenshot, click, move_mouse, drag, scroll, type_text, key, wait, open_app, open_url,
+                show_web, panel_read, panel_act, panel_control, set_timer, list_timers, cancel_timer, weather, remember, forget, whats_new, clipboard_read, clipboard_write, note_add, note_list, note_remove, set_cash_setting, applescript, show_card, show_visual, guide_step, clear_visuals, notify, todo_list, todo_add, todo_done, todo_remove]
+
+    async def _connect(self):
+        s = settings()
+        tools = self._tools()
+        server = create_sdk_mcp_server(name="cash", version="1.0.0", tools=tools)
+        opts = ClaudeAgentOptions(
+            system_prompt=SYSTEM.format(name=s["name"] or "the user", today=time.strftime("%A %d %B %Y")) + memory_prompt(),
+            model=s["model"],
+            mcp_servers={"cash": server},
+            allowed_tools=[f"mcp__cash__{t.name}" for t in tools] + ["WebSearch", "WebFetch"],
+            disallowed_tools=["Bash", "Write", "Edit", "NotebookEdit", "Task", "Agent", "Read", "Glob", "Grep"],
+            permission_mode="default",
+            max_buffer_size=16 * 1024 * 1024,  # screenshots and long pages must not overflow the 1 MB default
+            strict_mcp_config=True,   # only Cash's tools, not every MCP server on this Mac
+            setting_sources=[],       # don't load CLAUDE.md files or plugins: faster and predictable
+            cwd=os.path.expanduser("~"),
+            max_turns=60,
+            include_partial_messages=True,  # stream text so Cash starts speaking after the first sentence
+        )
+        self.client = ClaudeSDKClient(options=opts)
+        await self.client.connect()
+
+    async def ask(self, text):
+        """Run one request. Emits 'say' events with text to speak, then 'done'."""
+        async with self.lock:
+            try:
+                if self.client is None:
+                    await self.emit({"type": "status", "text": "WAKING"})
+                    await self._connect()
+                self.interrupted = False
+                await self.emit({"type": "status", "text": "THINKING"})
+                await self.client.query(f"[{time.strftime('%A %H:%M')}] {text}")
+                buf, streamed = "", False
+                async for msg in self.client.receive_response():
+                    if isinstance(msg, StreamEvent) and msg.parent_tool_use_id is None:
+                        ev = msg.event or {}
+                        et = ev.get("type")
+                        if et == "content_block_delta" and (ev.get("delta") or {}).get("type") == "text_delta":
+                            if self.interrupted:
+                                continue
+                            buf += ev["delta"].get("text", "")
+                            streamed = True
+                            # speak each sentence the moment it is complete
+                            while (m := SENTENCE_END.search(buf)):
+                                part, buf = buf[:m.end()].strip(), buf[m.end():]
+                                if part:
+                                    await self.emit({"type": "speak", "text": part})
+                        elif et == "content_block_stop" and buf.strip():
+                            if not self.interrupted:
+                                await self.emit({"type": "speak", "text": buf.strip()})
+                            buf = ""
+                    elif isinstance(msg, AssistantMessage):
+                        for b in msg.content:
+                            if self.interrupted:
+                                continue  # stopped by the user: say nothing more from this turn
+                            if isinstance(b, TextBlock) and b.text.strip():
+                                if streamed:  # already spoken sentence by sentence: just show it
+                                    await self.emit({"type": "caption", "text": b.text.strip()})
+                                else:
+                                    await self.emit({"type": "say", "text": b.text.strip()})
+                            elif isinstance(b, ToolUseBlock):
+                                await self.emit({"type": "status", "text": "WORKING"})
+                        streamed = False
+                    elif isinstance(msg, ResultMessage):
+                        if msg.is_error and not self.interrupted:
+                            detail = msg.result or getattr(msg, "subtype", "") or "Claude error"
+                            print("claude result error:", getattr(msg, "subtype", ""), msg.result, flush=True)
+                            if "interrupt" not in str(detail).lower():
+                                await self.emit({"type": "error", "text": str(detail)})
+            except Exception as e:  # keep the app alive; reset the session
+                print("brain exception:", repr(e), flush=True)
+                if not self.interrupted:
+                    await self.emit({"type": "error", "text": f"{type(e).__name__}: {e}"})
+                await self.reset()
+            finally:
+                if self.mini and self.on_mini:
+                    self.mini = False
+                    self.on_mini(False)
+                    await self.emit({"type": "mini", "on": False})
+                await self.emit({"type": "done"})
+
+    async def prewarm(self):
+        """Connect to Claude at launch so the first command doesn't wait for it."""
+        async with self.lock:
+            if self.client is None:
+                try:
+                    await self._connect()
+                except Exception as e:
+                    print("prewarm failed:", repr(e), flush=True)
+                    self.client = None
+
+    async def interrupt(self):
+        self.interrupted = True  # the next error is ours, not Claude's: don't show a snag
+        if self.client is not None:
+            try:
+                await self.client.interrupt()
+            except Exception:
+                pass
+
+    async def reset(self):
+        c, self.client = self.client, None
+        if c is not None:
+            try:
+                await c.disconnect()
+            except Exception:
+                pass

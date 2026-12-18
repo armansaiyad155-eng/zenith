@@ -1,0 +1,15 @@
+aiohttp==3.14.5
+certifi==2026.11.20
+claude-agent-sdk==0.2.198
+faster-whisper==1.2.1
+kokoro-onnx==0.6.1
+numpy==2.5.5
+onnxruntime==1.32.0
+pillow==13.0.0
+pyobjc-core==13.1
+pyobjc-framework-Cocoa==13.1
+pyobjc-framework-Quartz==13.1
+pyobjc-framework-WebKit==13.1
+pywebview==6.2.1
+sounddevice==0.5.6
+soundfile==0.14.0

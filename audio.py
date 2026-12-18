@@ -1,0 +1,152 @@
+"""Native audio for Cash: microphone capture with voice-activity detection, and speech playback.
+Runs in Python (not the web page), so WebKit's autoplay and gesture rules can't silence it."""
+import threading
+import time
+
+import numpy as np
+import sounddevice as sd
+
+SR_IN = 16000
+
+
+class Player:
+    """One continuous output stream fed from a queue: no stream is opened per sentence, and a large
+    buffer ("high" latency) absorbs CPU spikes while the next sentence is being synthesized, so no crackles.
+    level is the current loudness (0..1) for the waveform."""
+
+    RATE = 24000  # Kokoro's output rate
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.chunks = []      # list of float32 arrays waiting to play
+        self.pos = 0          # read position inside chunks[0]
+        self.level = 0.0
+        self._idle_since = time.time()
+        self.stream = None
+        self._open()
+
+    def _open(self):
+        try:
+            self.stream = sd.OutputStream(samplerate=self.RATE, channels=1, dtype="float32",
+                                          latency="high", blocksize=1024, callback=self._cb)
+            self.stream.start()
+        except Exception as e:
+            print("audio out error", e, flush=True)
+            self.stream = None
+
+    def _cb(self, out, frames, t, status):
+        buf = out[:, 0]
+        filled = 0
+        with self.lock:
+            while filled < frames and self.chunks:
+                c = self.chunks[0]
+                n = min(frames - filled, len(c) - self.pos)
+                buf[filled:filled + n] = c[self.pos:self.pos + n]
+                filled += n
+                self.pos += n
+                if self.pos >= len(c):
+                    self.chunks.pop(0)
+                    self.pos = 0
+            if filled:
+                self._idle_since = time.time()
+        buf[filled:] = 0.0
+        self.level = float(np.sqrt(np.mean(buf[:max(filled, 1)] ** 2))) if filled else 0.0
+
+    def add(self, samples, sr):
+        x = np.asarray(samples, dtype=np.float32)
+        if sr != self.RATE:
+            n = int(len(x) * self.RATE / sr)
+            x = np.interp(np.linspace(0, len(x), n, endpoint=False), np.arange(len(x)), x).astype(np.float32)
+        # 8 ms fade in/out: sentence joins never click
+        f = min(len(x) // 2, int(self.RATE * 0.008))
+        if f:
+            ramp = np.linspace(0, 1, f, dtype=np.float32)
+            x[:f] *= ramp
+            x[-f:] *= ramp[::-1]
+        gap = np.zeros(int(self.RATE * 0.06), dtype=np.float32)  # a breath between sentences
+        if self.stream is None or not self.stream.active:
+            self._open()
+        with self.lock:
+            self.chunks.append(np.concatenate([x, gap]))
+
+    def stop(self):
+        with self.lock:
+            self.chunks.clear()
+            self.pos = 0
+        self.level = 0.0
+
+    def busy(self):
+        with self.lock:
+            if self.chunks:
+                return True
+        return time.time() - self._idle_since < 0.25  # let the buffer drain
+
+
+class Listener:
+    """Records one utterance. Ends after ~1.8 s of silence following real speech (or on stop() if manual)."""
+
+    def __init__(self):
+        self.level = 0.0
+        self.active = False
+        self.cancelled = False
+        self.live = []
+        self.spoke = False
+        self._end = threading.Event()
+
+    def stop(self):
+        self.cancelled = True
+        self._end.set()
+
+    def record(self, manual=False, max_s=30.0, no_speech_s=7.0, end_silence_s=1.1):
+        """Blocking. Returns float32 audio at 16 kHz, or None if nothing was said."""
+        chunks = []
+        spoke = False
+        voiced = 0.0  # seconds of speech heard: a cough or click doesn't count as having spoken
+        start = last_voice = time.time()
+        noise = [0.001]
+        self._end.clear()
+        self.cancelled = False
+        self.active = True
+
+        def cb(indata, frames, t, status):
+            chunks.append(indata[:, 0].copy())
+        self.live = chunks   # read by the live-caption loop while recording
+        self.spoke = False
+
+        try:
+            with sd.InputStream(samplerate=SR_IN, channels=1, dtype="float32", blocksize=800, callback=cb):
+                seen = 0
+                while not self._end.is_set():
+                    time.sleep(0.05)
+                    if len(chunks) == seen:
+                        continue
+                    new = np.concatenate(chunks[seen:])
+                    seen = len(chunks)
+                    rms = float(np.sqrt(np.mean(new ** 2)))
+                    self.level = rms
+                    now = time.time()
+                    thresh = max(0.004, np.median(noise) * 3.5)  # this mic is quiet: noise ~0.0006, speech ~0.005-0.1
+                    if rms > thresh:
+                        voiced += len(new) / SR_IN
+                        last_voice = now
+                        if voiced > 0.35:
+                            spoke = self.spoke = True
+                    elif not spoke:
+                        noise.append(rms)
+                        noise[:] = noise[-20:]
+                    if manual:
+                        if now - start > 60:
+                            break
+                        continue
+                    if spoke and now - last_voice > end_silence_s:
+                        break
+                    if not spoke and now - start > no_speech_s:
+                        break
+                    if now - start > max_s:
+                        break
+        finally:
+            self.active = False
+            self.level = 0.0
+        if not chunks or (not spoke and not manual):
+            return None
+        return np.concatenate(chunks)
