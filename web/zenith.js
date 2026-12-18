@@ -14,7 +14,7 @@ const LEFT = [
   { name: 'YouTube', icon: 'youtube', url: 'https://youtube.com' },
   { name: 'WhatsApp', icon: 'whatsapp', url: 'https://web.whatsapp.com', full: true },
   { name: 'Discord', icon: 'discord', url: 'https://discord.com/app', full: true },
-  { name: 'Music', icon: 'music', card: 'music', full: true },
+  { name: 'Spotify', icon: 'spotify', card: 'spotify', full: true },
 ];
 const RIGHT = [
   { name: 'GitHub', icon: 'github', url: 'https://github.com' },
@@ -41,7 +41,7 @@ buildRail($('railR'), RIGHT);
 
 async function launch(it, el) {
   if (it.card === 'today') return toggleToday();
-  if (it.card === 'music') { toggleMusic(); return; }
+  if (it.card === 'spotify') { wsSend({ type: 'spotify_ctl', cmd: 'open' }); return; }  // player if music is on, else your playlists
   if (it.url) return openWeb(it.url, it.name, it.wide);
   const img = el.querySelector('img');
   $('launchImg').src = img ? img.src : '';
@@ -66,7 +66,7 @@ function makeCard(col, cls, html, id) {
 }
 function closeCard(c) { if (!c || c.classList.contains('out')) return; if (c.classList.contains('agentwin')) wsSend({ type: 'agent_close', id: c.id });
   if (c.classList.contains('spotify')) wsSend({ type: 'spotify_ctl', cmd: 'stop' }); c.classList.add('out'); setTimeout(() => { c.remove(); updateBusy(); }, 300); }
-function closeAll() { document.querySelectorAll('.card').forEach((c) => { if (c.id !== 'music') closeCard(c); }); }
+function closeAll() { document.querySelectorAll('.card').forEach((c) => { if (c.id !== 'music' && !c.classList.contains('working')) closeCard(c); }); }
 
 function esc(s) { return String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch])); }
 function showCard(title, body, id) {
@@ -210,10 +210,10 @@ function spawnAgentWin(id, r, listening) {
   agentWins[id] = c; updateBusy();
   return c;
 }
-function livePartial(text) {
+function livePartial(text, target) {
   caption(`<span class="you">${esc(text)}</span>`, 4000);
   if (state === 'LISTENING') $('status').textContent = text.split(/\s+/).slice(-5).join(' ').toUpperCase();
-  const lw = document.querySelector('.agentwin.listening .aw-task');
+  const lw = target && agentWins[target] ? agentWins[target].querySelector('.aw-task') : null;
   if (lw) { lw.textContent = text; lw.classList.add('on'); }
 }
 function typeOut(el, text) {
@@ -225,7 +225,7 @@ function agentEvent(m) {
   const $c = (q) => c.querySelector(q);
   switch (m.op) {
     case 'task':
-      c.classList.remove('listening'); c.classList.add('working');
+      c.classList.remove('listening', 'asking', 'finished'); c.classList.add('working');
       $c('.aw-title').textContent = m.title || 'Claude';
       $c('.aw-task').textContent = m.text; $c('.aw-task').classList.add('on');
       break;
@@ -247,6 +247,14 @@ function agentEvent(m) {
       break;
     }
     case 'draft': typeOut($c('.aw-draft'), m.text); break;
+    case 'listening': c.classList.add('listening'); $c('.aw-label').textContent = 'Listening…'; break;
+    case 'heard': c.classList.remove('listening'); if (!m.text) $c('.aw-label').textContent = 'Didn’t catch that. Tap 🎙 to try again'; break;
+    case 'ask': {
+      c.classList.add('asking'); c.classList.remove('listening');
+      const f = $c('.aw-foot'); f.className = 'aw-foot ask'; f.textContent = m.text;
+      $c('.aw-label').textContent = 'Waiting for your answer'; $c('.aw-bar').classList.remove('indef');
+      break;
+    }
     case 'note': { const n = $c('.aw-foot'); n.textContent = m.text; n.className = 'aw-foot note'; break; }
     case 'confirm': {
       const f = $c('.aw-foot'); f.className = 'aw-foot confirm'; f.dataset.hit = 'btn';
@@ -287,7 +295,7 @@ function nearestBtn(card, x, y) {
   return best;
 }
 function fling(target, dir) {
-  if (target && target.id === 'music') return;  // the player only closes with its ✕
+  if (target && (target.id === 'music' || target.classList?.contains('agentwin'))) return;  // these close only with their ✕
   if (target === 'web') { closeWeb(); return; }
   const c = target;
   const r = c.getBoundingClientRect();
@@ -484,7 +492,7 @@ function connect() {
         break;
       case 'heard': m.text ? caption(`<span class="you">“${esc(m.text)}”</span>`) : caption('<span class="you">Didn’t catch that.</span>', 2500); break;
       case 'level': serverLevel = m.v; break;
-      case 'partial': livePartial(m.text); break;
+      case 'partial': livePartial(m.text, m.target); break;
       case 'agent_spawn': spawnAgentWin(m.id); break;
       case 'agent': agentEvent(m); break;
       case 'speaking': speaking = m.on; if (m.on) setStatus('SPEAKING'); else { serverLevel = 0; settle(); } break;
@@ -759,7 +767,9 @@ setInterval(() => {
   report(`perf detect avg ${avg(perf.det)}ms max ${max(perf.det)}ms (${perf.det.length} frames), frame->result ${avg(perf.lat)}ms | ui frame avg ${avg(perf.frames)}ms, ${jank}/${perf.frames.length} frames >25ms`);
   perf.det = []; perf.frames = []; perf.lat = [];
 }, 10000);
+let twoHandCool = 0;
 function onHands(hands) {
+  if (hands.length === 2) twoHandCool = performance.now() + 700;
   if (hands.length === 2 && drawCheck(hands[0], hands[1])) handleHand(null, true);
   else { if (drawing) drawEnd(); handleHand(pickHand(hands)); }
 }
@@ -877,7 +887,7 @@ function handleHand(lm, keepDraw) {
 
   const el = nowOverWeb ? null : hitAt(P.x, P.y);
   if (!pinching) setHover(el);
-  if (pinching && !wasPinch && !nowOverWeb) {
+  if (pinching && !wasPinch && !nowOverWeb && performance.now() > twoHandCool) {
     const card = document.elementFromPoint(P.x, P.y)?.closest('.card');
     if (el && el.classList.contains('app') && el.closest('.rail')) startIconDrag(el);
     else if (el) el.click();

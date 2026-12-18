@@ -248,6 +248,10 @@ body.grabbing #cursor { width: 64px; height: 64px; margin: -32px 0 0 -32px; back
   background: #f4a78a; border-radius: 12px; padding: 10px; cursor: pointer; animation: pop .4s var(--spring); }
 .agentwin .aw-foot.confirm small { display: block; font-weight: 400; opacity: .7; font-size: 11px; margin-top: 2px; }
 .agentwin .aw-foot.confirm.hover { transform: scale(1.03); }
+.agentwin .aw-foot.ask { opacity: 1; font-size: 13px; line-height: 1.4; color: #fff; background: rgba(120,200,255,.14);
+  border: 1px solid rgba(120,200,255,.35); border-radius: 12px; padding: 10px 12px; animation: pop .4s var(--spring); }
+.agentwin.asking .aw-mic { animation: micPulse 1.4s ease-in-out infinite; }
+@keyframes micPulse { 50% { transform: scale(1.25); filter: drop-shadow(0 0 6px rgba(120,200,255,.9)); } }
 
 /* Spotify */
 .music.spotify .art.img { background-size: cover; background-position: center; height: 180px; }

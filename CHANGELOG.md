@@ -3,6 +3,13 @@
 ## Round 12 (18 Dec) — new name
 
 - Cash is now **Zenith**. Wake word: "Zenith" (also catches zenit / xenith / senith). App, data folder and repo all renamed; logins carried over.
+- Agent windows work independently: talking to a window (its 🎙) continues its job instead of restarting it on top of itself (that crashed both runs).
+- Windows can ask you things: the question is spoken and shown in that window, and your next answer goes to that window only, not to Zenith's main brain.
+- Windows can read pages signed in as you (your X profile, Gmail, GitHub) in their own hidden browser, so several can work at once without touching your panel.
+- Drawing a second window no longer kills the first: windows don't fling away with a hand sweep (only ✕ closes them), and clicks pause while both hands are up.
+- A window's voice task is never dropped if Zenith was already listening; it waits its turn. Live words appear in the right window.
+- "Close everything" leaves windows that are still working.
+- The Music icon is now Spotify: it opens your player, or your playlists if nothing's playing.
 
 ## Round 11 (18 Dec) — from Roamies, plus your requests
 - Apple's on-device speech recognition (Indian English model, built into macOS): words appear live as you speak and the text is ready ~0.1-0.3 s after you stop. Whisper stays as the automatic backup.

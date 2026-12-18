@@ -13,6 +13,7 @@ from claude_agent_sdk import (
 
 import brain as brain_mod
 import computer as cu
+import webread
 
 PROMPT = """You are one of {name}'s agent windows inside Zenith (their Mac assistant). You work on ONE task, in parallel with \
 other windows, and everything you do is shown live in your window. Today is {today}.
@@ -21,11 +22,15 @@ How to work:
 - Call `progress` right away and at every new phase (e.g. "Finding startups", done=3, total=10). Short labels.
 - Each result the user should see (a company, a link, a finding) goes in with `add_item` as soon as you have it.
 - Anything long you write (a post, an email, a summary) goes through `write_draft`; it types out in the window.
+- Use WebSearch / WebFetch for public research. For anything behind the user's logins (their X profile, followers, \
+Gmail, GitHub, a dashboard) use `read_site`: it opens the page signed in as them, e.g. https://x.com/home or their profile.
 - Use WebSearch / WebFetch for research. Be fast: prefer a few good searches over many.
 - You can NOT send emails or messages, post, buy or change anything yourself. When the task needs that, prepare it \
 fully, then call `ask_confirm` with a 2-4 word phrase for the user to say (e.g. "Send those out") and stop. If you \
 then get "CONFIRMED", call `compose_email` once per recipient: that puts a ready-to-send Gmail draft link in the \
 window for the user to open and send. Never invent email addresses: use only ones you found, otherwise say so.
+- If you need a detail or a choice from the user, call `ask_user` with ONE short question and end your turn. \
+Their spoken answer comes back to you as your next message (only you get it, not the other windows).
 - Finish with `finish` and a one-sentence summary (it is spoken aloud). Plain text, no markdown."""
 
 
@@ -40,6 +45,12 @@ class AgentWindow:
         self.awaiting = None      # phrase the user can say to confirm
         self.title = "Claude"
         self.items = 0
+        self.asking = None        # question the user should answer
+        self.asking_at = 0.0
+        self.finished = False
+        self.asked_turn = False
+        self.answer_pending = False
+        self.last_text = ""
 
     async def ui(self, op, **kw):
         await self.emit({"type": "agent", "id": self.id, "op": op, **kw})
@@ -75,6 +86,24 @@ class AgentWindow:
             await win.ui("confirm", phrase=win.awaiting, what=a.get("what", ""))
             return ok("waiting for the user's go-ahead; end your turn now")
 
+        @tool("ask_user", "Ask the user one short question (spoken aloud and shown in your window). Then end your "
+              "turn: their answer comes back as your next message.", {"question": str})
+        async def ask_user(a):
+            await win.set_asking(a["question"].strip())
+            return ok("asked; end your turn now and wait for the answer")
+
+        @tool("read_site", "Open a page signed in as the user (their X, Gmail, GitHub...) and return its title and "
+              "visible text. Private to this window.", {"url": str})
+        async def read_site(a):
+            url = a["url"].strip()
+            if not url.startswith("http"):
+                url = "https://" + url
+            await win.ui("activity", text="Reading " + url[:60])
+            r = await webread.read(url)
+            if r.get("error"):
+                return ok("could not read it: " + r["error"])
+            return ok(f"{r.get('title', '')}\n{r.get('url', '')}\n\n{r.get('text', '')}")
+
         @tool("compose_email", "After CONFIRMED: put a ready Gmail draft for one recipient in the window.",
               {"to": str, "subject": str, "body": str})
         async def compose_email(a):
@@ -90,12 +119,19 @@ class AgentWindow:
 
         @tool("finish", "Mark the task done with a one-sentence summary (spoken aloud).", {"summary": str})
         async def finish(a):
+            win.finished = True
             await win.ui("done", summary=a["summary"])
             await win.emit({"type": "say", "text": a["summary"]})
             await win.emit({"type": "done"})
             return ok("done")
 
-        return [progress, add_item, write_draft, ask_confirm, compose_email, copy, finish]
+        return [progress, add_item, write_draft, ask_confirm, ask_user, read_site, compose_email, copy, finish]
+
+    async def set_asking(self, q):
+        self.asked_turn = True
+        self.asking, self.asking_at = q, time.time()
+        await self.ui("ask", text=q)
+        await self.emit({"type": "say", "text": q})
 
     async def start(self, task):
         self.task = task
@@ -106,7 +142,11 @@ class AgentWindow:
 
     async def follow_up(self, text):
         self.awaiting = None
-        await self.ui("note", text=text)
+        self.asking = None
+        self.answer_pending = True  # the turn still finishing must not ask again: your answer is on its way
+        self.finished = False
+        await self.ui("task", text=text, title=self.title)
+        await self.ui("progress", label="Working on it…", done=0, total=0)
         if self.runner and not self.runner.done():
             await self.runner
         self.runner = asyncio.create_task(self._run(text))
@@ -129,6 +169,9 @@ class AgentWindow:
         await self.client.connect()
 
     async def _run(self, text):
+        self.last_text = ""
+        self.asked_turn = False
+        self.answer_pending = False
         try:
             if self.client is None:
                 await self._connect()
@@ -137,12 +180,17 @@ class AgentWindow:
                 if isinstance(msg, AssistantMessage):
                     for b in msg.content:
                         if isinstance(b, TextBlock) and b.text.strip():
-                            await self.ui("note", text=b.text.strip()[:400])
+                            self.last_text = b.text.strip()
+                            await self.ui("note", text=self.last_text[:400])
                         elif isinstance(b, ToolUseBlock) and b.name in ("WebSearch", "WebFetch"):
                             q = (b.input or {}).get("query") or (b.input or {}).get("url") or ""
                             await self.ui("activity", text=("Searching " if b.name == "WebSearch" else "Reading ") + str(q)[:70])
                 elif isinstance(msg, ResultMessage) and msg.is_error:
                     await self.ui("error", text=str(msg.result or "error")[:200])
+            # it ended its turn with a question but forgot ask_user: still route your answer here
+            if not (self.finished or self.awaiting or self.asked_turn or self.answer_pending) \
+                    and self.last_text.rstrip().endswith("?"):
+                await self.set_asking(self.last_text[-300:])
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -176,7 +224,18 @@ class Agents:
         w = self.wins.get(wid) or self.new(wid)
         if self.pending == wid:
             self.pending = None
-        await w.start(task)
+        if w.task:  # it already has a job: what you said is a follow-up for it, not a restart
+            await w.follow_up(task)
+        else:
+            await w.start(task)
+
+    async def ui(self, wid, op, **kw):
+        await self.emit({"type": "agent", "id": wid, "op": op, **kw})
+
+    def asking_window(self, within=180):
+        """The window that most recently asked you something and is still waiting, or None."""
+        ws = [w for w in self.wins.values() if w.asking and time.time() - w.asking_at < within]
+        return max(ws, key=lambda w: w.asking_at) if ws else None
 
     async def close(self, wid):
         w = self.wins.pop(wid, None)

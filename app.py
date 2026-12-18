@@ -216,13 +216,25 @@ LISTEN_BUSY = False
 async def do_listen(manual, target=None):
     global GEN, LISTEN_BUSY
     # one listen at a time: wake word, palm and space can fire together, and both would hear the same words
+    if target:  # a window you just drew (or its mic): wait for the current listen to end instead of dropping it
+        for _ in range(120):
+            if not (LISTENER.active or LISTEN_BUSY):
+                break
+            await asyncio.sleep(0.1)
     if LISTENER.active or LISTEN_BUSY:
+        if target:
+            await AGENTS.ui(target, "heard", text="")
         return
     LISTEN_BUSY = True
+    LISTEN_TARGET[0] = target
     try:
         await _do_listen(manual, target)
     finally:
         LISTEN_BUSY = False
+        LISTEN_TARGET[0] = None
+
+
+LISTEN_TARGET = [None]  # the agent window the current listen is for (its live words go there)
 
 
 async def live_captions(listener, rec=None):
@@ -231,7 +243,7 @@ async def live_captions(listener, rec=None):
     if APPLE.ok() and rec is not None:
         loop = asyncio.get_running_loop()
         APPLE.on_partial = lambda t: loop.call_soon_threadsafe(
-            lambda: asyncio.ensure_future(send({"type": "partial", "text": t})))
+            lambda: asyncio.ensure_future(send({"type": "partial", "text": t, "target": LISTEN_TARGET[0]})))
         APPLE.begin()
         sent = 0
         try:
@@ -261,14 +273,17 @@ async def live_captions(listener, rec=None):
         except Exception:
             continue
         if words and listener.active:
-            await send({"type": "partial", "text": words})
+            await send({"type": "partial", "text": words, "target": LISTEN_TARGET[0]})
     return None
 
 
 async def _do_listen(manual, target=None):
     global GEN
     WAKE.stop()  # the wake listener must not also grab this command
-    if PLAYER.busy() or BRAIN.lock.locked():  # barge in: talking over Zenith interrupts it
+    if target:  # talking to a window: hush Zenith's voice, but let the main brain keep working
+        PLAYER.stop()
+        await AGENTS.ui(target, "listening")
+    elif PLAYER.busy() or BRAIN.lock.locked():  # barge in: talking over Zenith interrupts it
         await stop_all()
     for _ in range(40):  # let the speaker go fully quiet before the mic opens, so it can't hear itself
         if not PLAYER.busy():
@@ -313,8 +328,9 @@ async def _do_listen(manual, target=None):
     if rest:  # "Zenith, open YouTube" said after the palm: drop the name
         text = rest
     await send({"type": "heard", "text": text})
-    if target:  # the task for a window you just drew
+    if target:  # the task (or answer) for a window you drew
         asyncio.create_task(unduck_music())
+        await AGENTS.ui(target, "heard", text=text)
         await AGENTS.start(target, text)
         await send({"type": "status", "text": "READY"})
         return
@@ -333,6 +349,17 @@ async def handle(text):
         await send({"type": "status", "text": "READY"})
         asyncio.create_task(w.follow_up("CONFIRMED: " + text))
         return
+    aw = AGENTS.asking_window()
+    if aw:  # a window asked you something: your answer goes to that window, unless it's a plain command
+        try:
+            cmd = fast.match(text, BRAIN.panel_open)
+        except Exception:
+            cmd = None
+        if not cmd and not NEW_WINDOW.match(text.strip()):
+            log("answer ->", aw.id, repr(text))
+            await send({"type": "status", "text": "READY"})
+            asyncio.create_task(aw.follow_up(text))
+            return
     if SPOT_PICK and time.time() - SPOT_PICK["at"] < 45:  # Zenith just asked "which playlist?"
         item = pick_playlist(text, SPOT_PICK["items"])
         if item:
@@ -507,6 +534,12 @@ async def spotify_action(op, arg=None):
     if op == "show":
         await spotify_show()
         return False
+    if op == "open":  # the Spotify icon: the player if something is playing, otherwise pick a playlist
+        st = await SPOTIFY.state()
+        op = "show" if st.get("playing") or st.get("title") else "pick"
+        if op == "show":
+            await spotify_show()
+            return False
     if op == "stop":  # the player card was closed: the music stops with it
         DUCKED[0] = False
         if (await SPOTIFY.state()).get("playing"):
@@ -822,6 +855,8 @@ async def start_server(port):
     say_q = asyncio.Queue()
     BRAIN = brain_mod.Brain(emit)
     AGENTS = agents_mod.Agents(emit)
+    import webread
+    webread.HOST[0] = main_webview
     APPLE.start()  # Apple's on-device speech recognition; Whisper stays as the backup
     SPOTIFY = spotify_mod.Spotify(main_webview)
     SPOTIFY.start()  # loads in the background so your playlists are ready when you ask
