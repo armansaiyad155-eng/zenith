@@ -231,21 +231,40 @@ def wake_match(text):
 async def wake_loop():
     """Always-on, fully local: everything you say is transcribed on your Mac, but Zenith only responds when the
     sentence has "Zenith" in it (anywhere). Everything else is ignored and never leaves the Mac.
-    Paused while Zenith is speaking or already listening for a command."""
+    Paused while Zenith is speaking or already listening for a command. Self-healing: an error in one round is
+    logged and the next round starts, and if the loop ever dies it is restarted."""
     await asyncio.sleep(3)
     while True:
+        try:
+            await wake_round()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log("wake round error (recovering):", repr(e))
+            await asyncio.sleep(1)
+
+
+APPLE_RESTART = [0.0]
+
+
+async def wake_round():
+    if APPLE.available() and APPLE.p is not None and APPLE.p.poll() is not None and time.time() - APPLE_RESTART[0] > 30:
+        APPLE_RESTART[0] = time.time()  # the speech helper exited: bring it back (Whisper covers the gap)
+        log("restarting Apple speech helper")
+        APPLE.start()
+    if True:
         s = brain_mod.settings()
         if not s.get("wake_word", True) or LISTENER.active or PLAYER.busy():
             await asyncio.sleep(0.3)
-            continue
+            return
         try:
             audio = await asyncio.to_thread(WAKE.record, False, 12.0, 30.0, 1.2)
         except Exception as e:
             log("wake mic", e)
             await asyncio.sleep(2)
-            continue
+            return
         if audio is None or LISTENER.active or WAKE.cancelled:
-            continue
+            return
         text = None
         if APPLE.ok() and not LISTEN_BUSY:  # Apple hears "Zenith" far more reliably than Whisper
             text = await asyncio.to_thread(APPLE.transcribe, audio)
@@ -253,19 +272,18 @@ async def wake_loop():
             text = await asyncio.to_thread(voice.transcribe_array, audio)
         rest = wake_match(text) if text else None
         if rest is None or is_echo(text) or LISTEN_BUSY:
-            continue
+            return
         log("wake", repr(text))
         if rest.lower().strip(" .!") in ("stop", "cancel", "never mind", "nevermind", "shut up", "quiet", "be quiet"):
             await stop_all()
             await send({"type": "status", "text": "READY"})
-            continue
+            return
         if rest:  # "Zenith, open YouTube" / "Zenith, weather": the command came with it
             if PLAYER.busy() or BRAIN.lock.locked():
                 await stop_all()
             await send({"type": "heard", "text": rest})
             asyncio.create_task(handle(rest))
-            while BRAIN.lock.locked() or PLAYER.busy():  # don't listen to Zenith's own reply
-                await asyncio.sleep(0.2)
+            await asyncio.sleep(0.6)  # let the reply start; the loop itself pauses while Zenith speaks
         else:  # just "Zenith": no spoken "Yes?", the waveform simply starts listening for the command
             await send({"type": "wake"})
             await do_listen(False)
@@ -290,7 +308,11 @@ async def do_listen(manual, target=None):
     LISTEN_TARGET[0] = target
     try:
         await _do_listen(manual, target)
+    except Exception as e:
+        log("listen error (recovered):", repr(e))
+        await send({"type": "status", "text": "READY"})
     finally:
+        APPLE._release()  # never leave the speech engine locked, or every later listen waits on it
         LISTEN_BUSY = False
         LISTEN_TARGET[0] = None
 
@@ -361,6 +383,7 @@ async def _do_listen(manual, target=None):
         sent = await cap  # returns once the recording has ended and all audio was streamed
     except Exception as e:
         log("mic", e)
+        APPLE.cancel()
         await send({"type": "error", "text": f"Microphone: {e}"})
         await send({"type": "status", "text": "READY"})
         return
@@ -392,13 +415,17 @@ async def _do_listen(manual, target=None):
     if target:  # the task (or answer) for a window you drew
         asyncio.create_task(unduck_music())
         await AGENTS.ui(target, "heard", text=text)
-        await AGENTS.start(target, text)
+        asyncio.create_task(AGENTS.start(target, text))  # don't hold the mic while the window works
         await send({"type": "status", "text": "READY"})
         return
-    try:
-        await handle(text)
-    finally:
-        asyncio.create_task(unduck_music())
+
+    async def run():
+        try:
+            await handle(text)
+        finally:
+            await unduck_music()
+    # Claude answers in the background: the mic (and the wake word) are free again the moment you stop talking
+    asyncio.create_task(run())
 
 
 async def handle(text):
@@ -974,7 +1001,15 @@ async def start_server(port):
     BRAIN.on_panel_act = lambda *a: PANEL.act(asyncio.get_running_loop(), *a)
     asyncio.create_task(speaker())
     asyncio.create_task(meter())
-    asyncio.create_task(wake_loop())
+    async def keep_wake_alive():
+        while True:
+            t = asyncio.create_task(wake_loop())
+            try:
+                await t
+            except Exception as e:
+                log("wake loop died, restarting:", repr(e))
+            await asyncio.sleep(1)
+    asyncio.create_task(keep_wake_alive())
     asyncio.create_task(BRAIN.prewarm())
     app = web.Application(client_max_size=50 * 1024 * 1024)
     app.router.add_get("/", index)

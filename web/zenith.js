@@ -550,7 +550,8 @@ function camSnap(withAnno, maxW) {
   if (withAnno && annos.length) drawAnnosOn(ctx, W, H, performance.now(), false);
   return { data: c.toDataURL('image/jpeg', 0.72).split(',')[1], w: W, h: H };
 }
-function setEye(mode) { const e = $('eye'); e.className = mode ? 'on ' + mode : ''; e.querySelector('span').textContent = mode === 'live' ? 'LIVE' : 'WATCHING'; }
+function setEye(mode) { liveOn = mode === 'live';
+  const e = $('eye'); e.className = mode ? 'on ' + mode : ''; e.querySelector('span').textContent = mode === 'live' ? 'LIVE' : 'WATCHING'; }
 function settle() { if (!claudeBusy && !speaking && !['LISTENING', 'TRANSCRIBING'].includes(state)) setStatus('READY'); }
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws`);
@@ -760,6 +761,7 @@ function scrollVel(v, release) {
   })(performance.now());
 }
 let tipOff = null; // fingertip offset from the palm, in screen px
+let holdAt = null, liveOn = false;
 let pinching = false, hoverEl = null, palmSince = 0, fistSince = 0, gestureCool = 0, dragCard = null, dragOff = null;
 
 async function restartCamera() {
@@ -978,19 +980,27 @@ function handleHand(lm, keepDraw) {
   if (!pinching) dragCard = null;
   if (iconDrag) { if (pinching) moveIconDrag(); else endIconDrag(); }
 
-  // held gestures: open palm = talk, fist = stop
+  // held gestures: open palm = talk, fist = stop. Hands doing things (holding cards, gesturing while you talk)
+  // pass through these shapes all the time, so they only count when the hand is held STILL, and only when they
+  // make sense: palm only while Zenith is idle (the wake word covers the rest), fist only while it talks or works.
+  // Neither fires in live mode, where your hands are busy with what Zenith is watching.
   if (now < gestureCool) return;
-  const palm = nExt === 4 && pinchD > 0.6;
-  const fist = nExt === 0 && pinchD > 0.25;
+  const busy = speaking || claudeBusy || ['THINKING', 'WORKING', 'SPEAKING'].includes(state);
+  const idle = !busy && !['LISTENING', 'TRANSCRIBING'].includes(state);
+  const palm = !liveOn && idle && nExt === 4 && pinchD > 0.6;
+  const fist = !liveOn && busy && nExt === 0 && pinchD > 0.25;
+  const w = lm[0];
+  if ((palm || fist) && holdAt && Math.hypot(w.x - holdAt.x, w.y - holdAt.y) > 0.035) { palmSince = fistSince = 0; }  // moved: start over
+  if (!palmSince && !fistSince) holdAt = { x: w.x, y: w.y };
   palmSince = palm ? palmSince || now : 0;
   fistSince = fist ? fistSince || now : 0;
-  cur.classList.toggle('charge', !!(palmSince || fistSince));
-  if (palmSince && now - palmSince > 700) {
-    palmSince = 0; gestureCool = now + 1500; cur.classList.remove('charge');
-    if (!['LISTENING', 'TRANSCRIBING'].includes(state)) listen(); // palm only starts; silence or a fist ends it
-  } else if (fistSince && now - fistSince > 650) {
-    fistSince = 0; gestureCool = now + 1500; cur.classList.remove('charge');
-    if (state === 'READY') closeAll(); else stopAll();
+  cur.classList.toggle('charge', !!(palmSince || fistSince) && now - (palmSince || fistSince) > 350);
+  if (palmSince && now - palmSince > 1100) {
+    palmSince = 0; gestureCool = now + 2000; cur.classList.remove('charge');
+    listen();  // palm only starts; silence ends it
+  } else if (fistSince && now - fistSince > 900) {
+    fistSince = 0; gestureCool = now + 2000; cur.classList.remove('charge');
+    stopAll();
   }
 }
 

@@ -1,5 +1,14 @@
 # Zenith — features and changes
 
+## Round 14 (19 Dec) — reliability
+
+- "Zenith" no longer goes deaf: the wake word stayed ignored while Claude was answering a request you'd started by palm, space or a bare "Zenith", and after every command it waited for Claude to fully finish. Now the mic is free again the moment you stop talking.
+- The always-on listener heals itself: an error in one round is logged and it carries on, it's restarted if it ever dies, and Apple's speech helper is brought back if it exits.
+- The speech engine can no longer get stuck locked after a mic error (that added a 4-second delay to every later listen).
+- Moving your hands no longer cuts Zenith off: open palm (talk) and fist (stop) only count when the hand is held still, palm only while Zenith is idle, fist only while it talks or works, and neither fires in live mode. A fist no longer closes your cards.
+- Talking to an agent window no longer blocks the mic while that window works.
+- Watchdog: if Claude goes silent for 2 minutes, Zenith resets instead of hanging.
+
 ## Round 13 (19 Dec) — Zenith can see you
 
 - **Look**: "which of these looks better?", "what am I holding?" — Zenith looks through your camera and answers.

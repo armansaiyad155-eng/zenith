@@ -785,7 +785,14 @@ class Brain:
                     await self.client.query(prompt)
                 buf, streamed = "", False
                 said = []  # what Zenith answered, for its conversation memory
-                async for msg in self.client.receive_response():
+                stream = self.client.receive_response().__aiter__()
+                while True:
+                    try:  # watchdog: if Claude goes silent for 2 minutes, give up and reset rather than hang forever
+                        msg = await asyncio.wait_for(stream.__anext__(), 120)
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError:
+                        raise RuntimeError("Claude stopped responding; I've reset, please ask again")
                     if isinstance(msg, StreamEvent) and msg.parent_tool_use_id is None:
                         ev = msg.event or {}
                         et = ev.get("type")
