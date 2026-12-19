@@ -525,7 +525,7 @@ function connect() {
       case 'error': caption(`<span class="you">${esc(m.text)}</span>`); notify('Zenith hit a snag', m.text.slice(0, 120)); break;
       case 'done': claudeBusy = false; settle(); break;
       case 'settings': applyToggles(m.settings); break;
-      case 'wake': setStatus('YES?'); caption('<span class="you">Yes?</span>', 4000); break;
+      case 'wake': setStatus('LISTENING'); break;
     }
   };
   ws.onclose = () => setTimeout(connect, 1000);

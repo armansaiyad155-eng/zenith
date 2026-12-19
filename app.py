@@ -171,7 +171,7 @@ async def wake_loop():
             await asyncio.sleep(0.3)
             continue
         try:
-            audio = await asyncio.to_thread(WAKE.record, False, 12.0, 30.0, 0.9)
+            audio = await asyncio.to_thread(WAKE.record, False, 12.0, 30.0, 1.2)
         except Exception as e:
             log("wake mic", e)
             await asyncio.sleep(2)
@@ -191,31 +191,16 @@ async def wake_loop():
             await stop_all()
             await send({"type": "status", "text": "READY"})
             continue
-        if len(rest.split()) >= 2:  # "Zenith, open YouTube": the command came with it
+        if rest:  # "Zenith, open YouTube" / "Zenith, weather": the command came with it
             if PLAYER.busy() or BRAIN.lock.locked():
                 await stop_all()
             await send({"type": "heard", "text": rest})
             asyncio.create_task(handle(rest))
             while BRAIN.lock.locked() or PLAYER.busy():  # don't listen to Zenith's own reply
                 await asyncio.sleep(0.2)
-        else:  # just "Zenith": acknowledge, then listen for the command
+        else:  # just "Zenith": no spoken "Yes?", the waveform simply starts listening for the command
             await send({"type": "wake"})
-            await asyncio.to_thread(PLAYER.add, *YES_CLIP()) if YES_CLIP() else None
-            while PLAYER.busy():
-                await asyncio.sleep(0.05)
             await do_listen(False)
-
-
-_yes = []
-
-
-def YES_CLIP():
-    if not _yes:
-        try:
-            _yes.append(voice.speak("Yes?", brain_mod.settings()["voice"], 1.1))
-        except Exception:
-            return None
-    return _yes[0]
 
 
 LISTEN_BUSY = False
