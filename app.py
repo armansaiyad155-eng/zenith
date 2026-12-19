@@ -58,6 +58,8 @@ async def send(ev):
 async def emit(ev):
     """Events from the brain. Speech is queued so audio plays in order."""
     t = ev["type"]
+    if t in ("speak", "say") and LIVE["task"]:
+        LIVE["said"] = (LIVE.get("said", []) + [ev["text"]])[-6:]  # recap for when the live session refreshes
     if t == "speak":  # a streamed sentence: voice it now, the caption comes with the full text
         await say_q.put((GEN, {"type": "say", "text": ev["text"]}))
     elif t == "caption":
@@ -110,6 +112,70 @@ async def meter():
             await send({"type": "speaking", "on": speaking})
         if LISTENER.active or speaking:
             await send({"type": "level", "v": LISTENER.level if LISTENER.active else PLAYER.level})
+
+
+# ---------------- camera vision ----------------
+CAM_WAIT = {}
+
+
+async def cam_frame(anno=True, max_w=1024):
+    """A frame of the camera view exactly as on screen (from the UI), as {"data","w","h"} or {"error"}."""
+    rid = uuid.uuid4().hex[:8]
+    fut = asyncio.get_running_loop().create_future()
+    CAM_WAIT[rid] = fut
+    try:
+        await send({"type": "cam_snap", "id": rid, "anno": anno, "maxW": max_w})
+        return await asyncio.wait_for(fut, 4)
+    except asyncio.TimeoutError:
+        return {"error": "the camera view did not answer (is Zenith's window open?)"}
+    finally:
+        CAM_WAIT.pop(rid, None)
+
+
+LIVE = {"goal": "", "task": None, "ticks": 0}
+
+
+async def live_set(on, goal=""):
+    t = LIVE["task"]
+    if t and not t.done() and t is not asyncio.current_task():
+        t.cancel()
+    LIVE["task"] = None
+    if on:
+        LIVE.update(goal=goal or LIVE["goal"] or "help the user with what they are doing", ticks=0)
+        LIVE["task"] = asyncio.create_task(live_loop())
+        await send({"type": "eye", "mode": "live"})
+        log("live on:", LIVE["goal"])
+    else:
+        await send({"type": "eye", "mode": ""})
+        log("live off")
+
+
+async def live_loop():
+    """Look, answer, look, answer: a fresh frame goes to Claude whenever Zenith is free (not thinking, talking or
+    listening to you). Claude replies SKIP when nothing is worth saying, so it only speaks when it helps."""
+    await asyncio.sleep(1.0)
+    while True:
+        while BRAIN.lock.locked() or PLAYER.busy() or LISTEN_BUSY or LISTENER.active:
+            await asyncio.sleep(0.25)
+        await asyncio.sleep(1.2)  # a beat after it last spoke, so you can act on what it said
+        if BRAIN.lock.locked() or PLAYER.busy() or LISTEN_BUSY or LISTENER.active:
+            continue
+        f = await cam_frame(True, 896)
+        if f.get("error"):
+            await asyncio.sleep(2)
+            continue
+        LIVE["ticks"] += 1
+        if LIVE["ticks"] > 150:  # about ten minutes: don't run up a bill if it's forgotten
+            await emit({"type": "say", "text": "I'll stop watching now. Ask me again anytime."})
+            await live_set(False)
+            return
+        recap = ""
+        if LIVE["ticks"] % 40 == 0:  # every 40 frames start a fresh session (images pile up), keeping a recap
+            await BRAIN.reset()
+            recap = (" You were just saying: " + " ".join(LIVE.get("said", []))[-600:]) if LIVE.get("said") else ""
+            recap += " Live mode is still on (stop it with live_view off)."
+        await BRAIN.ask(f"[LIVE frame {LIVE['ticks']}]{recap} Goal: {LIVE['goal']}. Newest camera frame attached (your "
+                        "annotations drawn in). One short sentence if useful, otherwise exactly SKIP.", images=[f["data"]])
 
 
 async def stop_all():
@@ -341,6 +407,12 @@ async def handle(text):
         log("confirm ->", w.id, repr(text))
         await send({"type": "status", "text": "READY"})
         asyncio.create_task(w.follow_up("CONFIRMED: " + text))
+        return
+    # only an explicit "stop watching / stop live": "I'm done" belongs to Claude (e.g. "explain the trick now")
+    if LIVE["task"] and re.fullmatch(r"(?:ok(?:ay)? |please )?(?:stop|quit|end|exit) (?:watching|looking|live(?: mode)?|the live mode)(?: (?:me|now|please))*[.!]?", text.strip().lower()):
+        await live_set(False)
+        await emit({"type": "anno", "shapes": [], "replace": True})
+        await emit({"type": "say", "text": "Stopped watching."})
         return
     aw = AGENTS.asking_window()
     if aw:  # a window asked you something: your answer goes to that window, unless it's a plain command
@@ -765,6 +837,10 @@ async def ws_handler(req):
                 asyncio.create_task(SPOTIFY.play_track(m["i"]))
             elif t == "spotify_ctl":
                 asyncio.create_task(spotify_action(m.get("cmd", "play")))
+            elif t == "cam_frame":
+                fut = CAM_WAIT.get(m.get("id"))
+                if fut and not fut.done():
+                    fut.set_result({k: m.get(k) for k in ("data", "w", "h", "error") if m.get(k) is not None})
             elif t == "agent_close":
                 asyncio.create_task(AGENTS.close(m["id"]))
             elif t == "listen":
@@ -889,6 +965,8 @@ async def start_server(port):
     SPOTIFY.start()  # loads in the background so your playlists are ready when you ask
     asyncio.create_task(SPOTIFY.library())  # your playlist names, ready before you ask
     BRAIN.on_mini = set_mini
+    BRAIN.on_cam = cam_frame
+    BRAIN.on_live = live_set
     BRAIN.on_front = bring_front
     BRAIN.on_panel_read = lambda: PANEL.read(asyncio.get_running_loop())
     BRAIN.on_panel_act = lambda *a: PANEL.act(asyncio.get_running_loop(), *a)

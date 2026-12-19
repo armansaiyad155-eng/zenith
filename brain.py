@@ -129,6 +129,19 @@ form that fits: flowchart, table, bar/line chart, timeline, labelled diagram, wo
 font-family system-ui, 14-18px text, generous spacing, viewBox about 480x320. Keep it simple and readable. If asked \
 about what's on screen, look first (screenshot or panel_read), then draw. "Clear it" means clear_visuals.
 
+You can see the user through their camera (the live view behind your UI, a mirror image as they see it):
+- "Which looks better / what am I holding / how do I look": call look, then answer from what you see.
+- "Watch me do this and tell me / spot the trick": call watch for long enough to cover it, then answer.
+- Teaching or coaching with their hands (a magic trick, a knot, a workout, a recipe step): call live_view on with the \
+goal, then guide one step at a time. Use annotate to point: an arrow to where a card should go, a circle on the \
+object to move, a label with the instruction. Coordinates are 0-1000 of the camera view. Because the view is a \
+mirror, say "the hand on the left of the screen" or just point with an arrow rather than "your left hand". After \
+placing something precise, look again: your drawings appear in the frame, so check they sit on the right object \
+and fix them if not. Clear annotations when a step is done.
+- In live mode each [LIVE] message carries the newest frame. Reply in one short sentence only when there is \
+something useful (the next step, a correction, praise when they got it). If nothing changed or they are still \
+working on it, reply exactly SKIP. Stop live mode (live_view off) when the goal is reached or they ask.
+
 You can control the Mac:
 - Music is Spotify, played inside Zenith: if asked to play music, say "Say 'play some music' and I'll show your \
 playlists." Do not use Apple Music.
@@ -155,6 +168,11 @@ to confirm out loud. Never type passwords or payment details.
 Today is {today}."""
 
 
+def is_skip(t):
+    """Live mode: Claude says SKIP when there's nothing worth saying about the newest frame."""
+    return re.sub(r"[^A-Za-z]", "", t).upper() == "SKIP"
+
+
 class Brain:
     def __init__(self, emit):
         self.emit = emit  # async fn(dict) -> sends an event to the UI
@@ -167,12 +185,14 @@ class Brain:
         self.on_panel_read = None
         self.on_panel_act = None
         self.timers = {}  # id -> (task, label, due time)
+        self.on_mini = None  # fn(bool) set by app: shrink/restore the window
+        self.on_cam = None   # async fn(anno: bool) -> {"data","w","h"} | {"error"}: a camera frame (set by app)
+        self.on_live = None  # async fn(on: bool, goal: str): live camera mode (set by app)
+        import overlay as overlay_mod
+        self.overlay = overlay_mod.Overlay()
 
     def timer_list(self):
         return [{"label": l, "left": max(0, int(due - time.time()))} for _, l, due in self.timers.values()]
-        self.on_mini = None  # fn(bool) set by app: shrink/restore the window
-        import overlay as overlay_mod
-        self.overlay = overlay_mod.Overlay()
 
     # ---------- tools ----------
     def _tools(self):
@@ -546,6 +566,88 @@ class Brain:
                         "caption": args.get("caption", "")})
             return ok("shown")
 
+        # ----- camera vision -----
+        def frame_block(f):
+            return {"type": "image", "data": f["data"], "mimeType": "image/jpeg"}
+
+        @tool("look", "Look through the user's camera right now (the live view behind Zenith's UI, a mirror image "
+              "exactly as they see it). Your own annotations are drawn into it, so you can check where they landed. "
+              "Use for anything about the user, what they hold, wear or do.", {})
+        async def look(args):
+            f = await brain.on_cam(True) if brain.on_cam else {"error": "no camera"}
+            if f.get("error"):
+                return ok("camera unavailable: " + f["error"])
+            await emit({"type": "tool", "name": "Looking at you"})
+            return {"content": [frame_block(f), {"type": "text", "text": (
+                f"Camera view {f['w']}x{f['h']}px, mirror image as the user sees it. Annotation coordinates are "
+                "0-1000 across (x) and down (y) this image.")}]}
+
+        @tool("watch", "Watch the camera for a while, then answer: returns several frames taken over `seconds` "
+              "(2-20). Use to follow something that happens over time: spot how a magic trick is done, check a "
+              "movement or form, see a sequence. frames: 2-8.", {"seconds": float, "frames": int})
+        async def watch(args):
+            if not brain.on_cam:
+                return ok("no camera")
+            secs = max(2.0, min(20.0, float(args.get("seconds") or 6)))
+            n = max(2, min(8, int(args.get("frames") or 6)))
+            await emit({"type": "eye", "mode": "watch"})
+            await emit({"type": "tool", "name": f"Watching for {secs:.0f} seconds"})
+            shots, t0 = [], time.time()
+            try:
+                for i in range(n):
+                    target = t0 + i * secs / (n - 1)
+                    await asyncio.sleep(max(0, target - time.time()))
+                    f = await brain.on_cam(False, 768)
+                    if not f.get("error"):
+                        shots.append((time.time() - t0, f))
+            finally:
+                await emit({"type": "eye", "mode": ""})
+            if not shots:
+                return ok("camera unavailable")
+            content = []
+            for t, f in shots:
+                content += [{"type": "text", "text": f"t = {t:.1f}s"}, frame_block(f)]
+            content.append({"type": "text", "text": f"{len(shots)} frames over {secs:.0f}s, mirror image; "
+                            "coordinates 0-1000 across/down if you annotate."})
+            return {"content": content}
+
+        shape = {"type": "object", "properties": {
+            "kind": {"type": "string", "enum": ["arrow", "circle", "box", "dot", "label"]},
+            "x": {"type": "number"}, "y": {"type": "number"},
+            "x2": {"type": "number", "description": "arrow: where the arrow points (head)"},
+            "y2": {"type": "number"},
+            "r": {"type": "number", "description": "circle radius, 0-1000 scale of the width"},
+            "w": {"type": "number"}, "h": {"type": "number"},
+            "text": {"type": "string", "description": "short label shown next to the shape"},
+            "color": {"type": "string", "description": "optional CSS color; default glowing cyan"}},
+            "required": ["kind", "x", "y"]}
+
+        @tool("annotate", "Draw on the user's camera view, live on screen: arrows (x,y = tail, x2,y2 = head), "
+              "circles (x,y centre, r), boxes (x,y top-left, w,h), dots, and labels, each with optional short text. "
+              "Coordinates 0-1000 across/down the camera view exactly as in look/watch frames. replace=true clears "
+              "your previous drawings first. After drawing something that must be precise, call look to check it.",
+              {"type": "object", "properties": {"shapes": {"type": "array", "items": shape},
+                                                "replace": {"type": "boolean"}}, "required": ["shapes"]})
+        async def annotate(args):
+            shapes = [s for s in (args.get("shapes") or []) if isinstance(s, dict)][:24]
+            await emit({"type": "anno", "shapes": shapes, "replace": args.get("replace", True)})
+            return ok(f"drew {len(shapes)} shape(s) on the camera view")
+
+        @tool("clear_annotations", "Remove everything you drew on the camera view.", {})
+        async def clear_annotations(args):
+            await emit({"type": "anno", "shapes": [], "replace": True})
+            return ok("cleared")
+
+        @tool("live_view", "Live mode: keep watching the camera and respond as things change (teaching a magic "
+              "trick step by step, coaching a workout, guiding a task with their hands). on=true starts it with a "
+              "goal; you'll then get a fresh frame every few seconds. on=false stops it.",
+              {"on": bool, "goal": str})
+        async def live_view(args):
+            if not brain.on_live:
+                return ok("live mode unavailable")
+            await brain.on_live(bool(args.get("on")), args.get("goal", ""))
+            return ok("live mode on: frames will follow" if args.get("on") else "live mode off")
+
         @tool("clear_visuals", "Remove every picture card you drew.", {})
         async def clear_visuals(args):
             await emit({"type": "clear_visuals"})
@@ -584,7 +686,7 @@ class Brain:
             await emit({"type": "todos"})
             return ok("removed")
 
-        return [screenshot, click, move_mouse, drag, scroll, type_text, key, wait, open_app, open_url,
+        return [look, watch, annotate, clear_annotations, live_view, screenshot, click, move_mouse, drag, scroll, type_text, key, wait, open_app, open_url,
                 show_web, panel_read, panel_act, panel_control, set_timer, list_timers, cancel_timer, weather, remember, forget, whats_new, clipboard_read, clipboard_write, note_add, note_list, note_remove, set_zenith_setting, applescript, show_card, show_visual, guide_step, clear_visuals, notify, todo_list, todo_add, todo_done, todo_remove]
 
     async def _connect(self):
@@ -608,8 +710,8 @@ class Brain:
         self.client = ClaudeSDKClient(options=opts)
         await self.client.connect()
 
-    async def ask(self, text):
-        """Run one request. Emits 'say' events with text to speak, then 'done'."""
+    async def ask(self, text, images=None):
+        """Run one request. Emits 'say' events with text to speak, then 'done'. images: base64 JPEGs sent along."""
         async with self.lock:
             try:
                 if self.client is None:
@@ -617,7 +719,18 @@ class Brain:
                     await self._connect()
                 self.interrupted = False
                 await self.emit({"type": "status", "text": "THINKING"})
-                await self.client.query(f"[{time.strftime('%A %H:%M')}] {text}")
+                prompt = f"[{time.strftime('%A %H:%M')}] {text}"
+                if images:
+                    content = [{"type": "text", "text": prompt}] + [
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}
+                        for b in images]
+
+                    async def one():
+                        yield {"type": "user", "message": {"role": "user", "content": content},
+                               "parent_tool_use_id": None, "session_id": "default"}
+                    await self.client.query(one())
+                else:
+                    await self.client.query(prompt)
                 buf, streamed = "", False
                 async for msg in self.client.receive_response():
                     if isinstance(msg, StreamEvent) and msg.parent_tool_use_id is None:
@@ -634,7 +747,7 @@ class Brain:
                                 if part:
                                     await self.emit({"type": "speak", "text": part})
                         elif et == "content_block_stop" and buf.strip():
-                            if not self.interrupted:
+                            if not self.interrupted and not is_skip(buf):
                                 await self.emit({"type": "speak", "text": buf.strip()})
                             buf = ""
                     elif isinstance(msg, AssistantMessage):
@@ -642,6 +755,8 @@ class Brain:
                             if self.interrupted:
                                 continue  # stopped by the user: say nothing more from this turn
                             if isinstance(b, TextBlock) and b.text.strip():
+                                if is_skip(b.text):
+                                    continue
                                 if streamed:  # already spoken sentence by sentence: just show it
                                     await self.emit({"type": "caption", "text": b.text.strip()})
                                 else:

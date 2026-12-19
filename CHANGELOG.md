@@ -1,5 +1,13 @@
 # Zenith — features and changes
 
+## Round 13 (19 Dec) — Zenith can see you
+
+- **Look**: "which of these looks better?", "what am I holding?" — Zenith looks through your camera and answers.
+- **Watch, then answer**: "watch me do this trick and tell me how it works" — it watches for up to 20 seconds (a red WATCHING light shows), then answers from the whole sequence.
+- **Live mode**: "teach me a magic trick" — it keeps looking and guides you step by step, speaking only when there's something useful (a green LIVE light shows). Say "stop watching" to end it; it also stops itself after about ten minutes.
+- **Draws on your camera view**: glowing arrows, circles, boxes and labels ("put the card here →") placed on the real objects you're holding. Its drawings appear in what it sees, so it checks they landed on the right thing and moves them if you moved.
+- Fixed: the show-me-how pointer was never set up, so it would have crashed on first use.
+
 ## Round 12 (18 Dec) — new name
 
 - Cash is now **Zenith**. Wake word: "Zenith" (also catches zenit / xenith / senith). App, data folder and repo all renamed; logins carried over.

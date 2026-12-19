@@ -478,6 +478,79 @@ function caption(html, ms = 9000) { $('caption').innerHTML = html; $('caption').
 // ---------------- websocket to the brain (mic + speaker live in the Mac app, not this page) ----------------
 let ws, claudeBusy = false, speaking = false, serverLevel = 0;
 const wsSend = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+
+// ---------------- camera vision: snapshots for Claude + annotations on the camera view ----------------
+// Coordinates are 0-1000 across / down the camera view exactly as you see it (mirror image, full window), so
+// what Claude points at in a snapshot lands on the same spot on screen.
+let annos = [], annoT0 = 0, annoRaf = 0;
+const ANNO = '#78ffe2';
+function annoResize() { const c = $('anno'); c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio; }
+addEventListener('resize', () => { annoResize(); drawAnnos(performance.now()); });
+function drawAnnosOn(ctx, W, H, t, glow) {
+  const X = (v) => (v / 1000) * W, Y = (v) => (v / 1000) * H, u = Math.min(W, H) / 1000;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const a of annos) {
+    const pulse = 1 + 0.06 * Math.sin((t - annoT0) / 260);
+    ctx.save();
+    ctx.strokeStyle = a.color || ANNO; ctx.fillStyle = a.color || ANNO;
+    ctx.lineWidth = Math.max(3, 6 * u); ctx.shadowColor = a.color || ANNO; ctx.shadowBlur = glow ? 18 * u : 0;
+    let lx = X(a.x), ly = Y(a.y);
+    if (a.kind === 'arrow') {
+      const x1 = X(a.x), y1 = Y(a.y), x2 = X(a.x2 ?? a.x), y2 = Y(a.y2 ?? a.y);
+      ctx.setLineDash([22 * u, 14 * u]); ctx.lineDashOffset = -((t - annoT0) / 18);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]);
+      const ang = Math.atan2(y2 - y1, x2 - x1), hl = 34 * u;
+      ctx.beginPath(); ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - hl * Math.cos(ang - 0.45), y2 - hl * Math.sin(ang - 0.45));
+      ctx.lineTo(x2 - hl * Math.cos(ang + 0.45), y2 - hl * Math.sin(ang + 0.45)); ctx.closePath(); ctx.fill();
+    } else if (a.kind === 'circle') {
+      const r = X(a.r || 60) * pulse;
+      ctx.beginPath(); ctx.arc(X(a.x), Y(a.y), r, 0, Math.PI * 2); ctx.stroke(); ly = Y(a.y) - r - 14 * u;
+    } else if (a.kind === 'box') {
+      const w = X(a.w || 100), h = Y(a.h || 100), x = X(a.x), y = Y(a.y), rr = 14 * u;
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, rr) : ctx.rect(x, y, w, h); ctx.stroke();
+      lx = x + w / 2; ly = y - 14 * u;
+    } else if (a.kind === 'dot') {
+      ctx.beginPath(); ctx.arc(X(a.x), Y(a.y), 12 * u * pulse, 0, Math.PI * 2); ctx.fill(); ly = Y(a.y) - 26 * u;
+    }
+    if (a.text) {
+      ctx.shadowBlur = 0; ctx.font = `600 ${Math.max(15, 26 * u)}px system-ui, -apple-system`;
+      const tw = ctx.measureText(a.text).width, ph = Math.max(15, 26 * u) * 1.5, pw = tw + 24 * u;
+      const bx = Math.min(W - pw - 6, Math.max(6, lx - pw / 2)), by = Math.min(H - ph - 6, Math.max(6, ly - ph));
+      ctx.fillStyle = 'rgba(6,16,22,.78)'; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(bx, by, pw, ph, ph / 2) : ctx.rect(bx, by, pw, ph); ctx.fill();
+      ctx.strokeStyle = a.color || ANNO; ctx.lineWidth = Math.max(1.5, 2 * u); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.fillText(a.text, bx + 12 * u, by + ph / 2);
+    }
+    ctx.restore();
+  }
+}
+function drawAnnos(t) {
+  const c = $('anno'), ctx = c.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, c.width, c.height);
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  drawAnnosOn(ctx, innerWidth, innerHeight, t, true);
+}
+function annoLoop(t) { drawAnnos(t); annoRaf = annos.length ? requestAnimationFrame(annoLoop) : 0; }
+function setAnnos(shapes, replace) {
+  if (!$('anno').width) annoResize();
+  annos = (replace === false ? annos : []).concat(shapes || []).slice(-24); annoT0 = performance.now();
+  if (!annoRaf) annoRaf = requestAnimationFrame(annoLoop);
+  if (!annos.length) drawAnnos(0);
+}
+// what the camera shows right now, cropped and mirrored exactly like the screen (optionally with the annotations)
+function camSnap(withAnno, maxW) {
+  const v = $('cam'), vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw) return null;
+  const W = Math.min(maxW || 1024, innerWidth), H = Math.round(W * innerHeight / innerWidth);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const s = Math.max(W / vw, H / vh), dw = vw * s, dh = vh * s;
+  ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1);               // mirror, as on screen
+  ctx.drawImage(v, (W - dw) / 2, (H - dh) / 2, dw, dh); ctx.restore();
+  if (withAnno && annos.length) drawAnnosOn(ctx, W, H, performance.now(), false);
+  return { data: c.toDataURL('image/jpeg', 0.72).split(',')[1], w: W, h: H };
+}
+function setEye(mode) { const e = $('eye'); e.className = mode ? 'on ' + mode : ''; e.querySelector('span').textContent = mode === 'live' ? 'LIVE' : 'WATCHING'; }
 function settle() { if (!claudeBusy && !speaking && !['LISTENING', 'TRANSCRIBING'].includes(state)) setStatus('READY'); }
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws`);
@@ -500,6 +573,9 @@ function connect() {
       case 'tool': setStatus('WORKING'); $('miniText').textContent = m.name.toUpperCase(); break;
       case 'card': showCard(m.title, m.body, m.id === 'notes' ? 'notes' : undefined); break;
       case 'visual': showVisual(m); break;
+      case 'cam_snap': { const f = camSnap(m.anno !== false, m.maxW); wsSend({ type: 'cam_frame', id: m.id, ...(f || { error: 'camera not ready' }) }); break; }
+      case 'anno': setAnnos(m.shapes, m.replace); break;
+      case 'eye': setEye(m.mode); break;
       case 'clear_visuals': document.querySelectorAll('.card.visual').forEach(closeCard); break;
       case 'weather': showWeather(m); break;
       case 'timers': setTimers(m.items); break;
