@@ -109,6 +109,8 @@ async def meter():
             LAST_SPOKE[0] = time.time()
         if speaking != was:
             was = speaking
+            if speaking:  # the always-on mic must not hear Zenith's own voice: cut its clip where Zenith starts
+                WAKE.finish()
             await send({"type": "speaking", "on": speaking})
         if LISTENER.active or speaking:
             await send({"type": "level", "v": LISTENER.level if LISTENER.active else PLAYER.level})

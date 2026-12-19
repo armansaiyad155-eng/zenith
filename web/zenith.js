@@ -846,7 +846,7 @@ setInterval(() => {
 let twoHandCool = 0;
 function onHands(hands) {
   if (hands.length === 2) twoHandCool = performance.now() + 700;
-  if (hands.length === 2 && drawCheck(hands[0], hands[1])) handleHand(null, true);
+  if (drawOn && hands.length === 2 && drawCheck(hands[0], hands[1])) handleHand(null, true);
   else { if (drawing) drawEnd(); handleHand(pickHand(hands)); }
 }
 // Frames go to the worker one at a time (never queue up): it always works on the newest frame.
@@ -995,8 +995,11 @@ function handleHand(lm, keepDraw) {
 }
 
 // ---------------- toggles: gestures on/off, "Zenith" wake word on/off (saved) ----------------
-let gesturesOn = true;
+let gesturesOn = true, drawOn = true;
 function applyToggles(s) {
+  drawOn = s.draw_windows !== false;
+  $('tgDraw').classList.toggle('on', drawOn);
+  if (!drawOn && drawing) { drawing.el.remove(); drawing = null; }
   gesturesOn = s.gestures !== false;
   $('tgGest').classList.toggle('on', gesturesOn);
   $('tgWake').classList.toggle('on', s.wake_word !== false);
@@ -1006,10 +1009,11 @@ function applyToggles(s) {
 async function saveSetting(k, v) {
   const s = await (await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ [k]: v }) })).json();
   applyToggles(s);
-  notify(k === 'gestures' ? 'Hand gestures' : 'Wake word “Zenith”', v ? 'On' : 'Off');
+  notify({ gestures: 'Hand gestures', wake_word: 'Wake word “Zenith”', draw_windows: 'Two-hand windows' }[k] || k, v ? 'On' : 'Off');
 }
 $('tgGest').onclick = () => saveSetting('gestures', !$('tgGest').classList.contains('on'));
 $('tgWake').onclick = () => saveSetting('wake_word', !$('tgWake').classList.contains('on'));
+$('tgDraw').onclick = () => saveSetting('draw_windows', !$('tgDraw').classList.contains('on'));
 addEventListener('keydown', (e) => { if (document.activeElement !== $('askIn') && (e.key === 'g' || e.key === 'G')) $('tgGest').click(); });
 
 // ---------------- boot ----------------

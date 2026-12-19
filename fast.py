@@ -108,6 +108,13 @@ def match(text, panel_open):
         key = "gestures" if "gesture" in m.group(2) else "wake_word"
         return [("setting", key, on), ("say", f"{'Gestures' if key == 'gestures' else 'Wake word'} {'on' if on else 'off'}.")]
 
+    # two-hand window drawing on/off ("turn off the window making feature", "disable two hand windows")
+    W = r"(?:the )?(?:two[- ]hand(?:ed)? |2 hand )?(?:window|agent window|windows|agent windows)(?: (?:making|drawing|creation|creating))?(?: (?:feature|gesture|mode))?|(?:the )?(?:drawing|making) (?:of )?windows(?: (?:feature|gesture))?|(?:the )?two[- ]hand (?:gesture|feature)"
+    m = re.fullmatch(rf"({_ON}|{_OFF}) (?:{W})", t) or re.fullmatch(rf"(turn|switch) (?:{W}) (on|off)", t)
+    if m:
+        on = (m.group(2) == "on") if m.lastindex == 2 else not re.fullmatch(_OFF, m.group(1))
+        return [("setting", "draw_windows", on), ("say", f"Two-hand windows {'on' if on else 'off'}.")]
+
     # music and volume
     if re.fullmatch(r"(?:play|plays|played|place|put on|start)(?: me)? (?:some |sum |in |my |the )?(?:music|songs?|spotify|a playlist|playlists?)"
                     r"(?: on spotify)?|(?:open |show )?(?:my )?(?:spotify|playlists)|music", t):

@@ -97,6 +97,11 @@ class Listener:
         self.cancelled = True
         self._end.set()
 
+    def finish(self):
+        """End the recording now but keep what was heard so far (unlike stop, which throws it away)."""
+        if self.active:
+            self._end.set()
+
     def record(self, manual=False, max_s=30.0, no_speech_s=7.0, end_silence_s=1.1):
         """Blocking. Returns float32 audio at 16 kHz, or None if nothing was said."""
         chunks = []

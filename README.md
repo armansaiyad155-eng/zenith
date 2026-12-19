@@ -15,6 +15,7 @@ Zenith opens as its own window. Your webcam feed fills the background, and your 
 - **Spotify player:** "play some music" lets you pick one of your playlists. The card shows the cover and controls, plus a song list you can scroll. Music pauses while you talk to Zenith.
 - **Agent windows:** hand off several tasks at once. Zenith never sends, posts or buys anything without your spoken confirmation.
 - **It can see you:** looks through your camera ("which outfit looks better?"), watches a sequence ("spot the trick"), or coaches you live ("teach me a magic trick") while drawing arrows and labels right on your camera view.
+- **Memory:** remembers people, preferences and plans on its own, plus your recent conversations across restarts, all stored on your Mac.
 - **Show me how:** a glowing ring on the real screen points at what to click next.
 - **Drawn explanations:** diagrams and charts appear as glowing cards while Zenith explains.
 - **Instant commands:** common requests like "open YouTube", "next song" or "scroll down" skip the LLM entirely.

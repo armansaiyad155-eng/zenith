@@ -6,6 +6,9 @@
 - **Watch, then answer**: "watch me do this trick and tell me how it works" — it watches for up to 20 seconds (a red WATCHING light shows), then answers from the whole sequence.
 - **Live mode**: "teach me a magic trick" — it keeps looking and guides you step by step, speaking only when there's something useful (a green LIVE light shows). Say "stop watching" to end it; it also stops itself after about ten minutes.
 - **Draws on your camera view**: glowing arrows, circles, boxes and labels ("put the card here →") placed on the real objects you're holding. Its drawings appear in what it sees, so it checks they landed on the right thing and moves them if you moved.
+- **Toggle for two-hand windows**: a "🤏🤏 Windows" switch at the top right, or say "Zenith, turn off the window making feature" (and "turn it on" again).
+- **Memory**: Zenith quietly remembers things worth knowing (people, preferences, plans, routines) without being told, and remembers your recent conversations across restarts ("what did I tell you yesterday?"). It can search older conversations too. Everything stays on your Mac (memory.json, history.jsonl). Say "what do you remember about me" or "forget that…".
+- The always-on mic stops the moment Zenith starts talking, so its own voice no longer leaks into what it heard.
 - Fixed: the show-me-how pointer was never set up, so it would have crashed on first use.
 
 ## Round 12 (18 Dec) — new name

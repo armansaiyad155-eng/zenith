@@ -21,7 +21,7 @@ TODOS = os.path.join(DATA, "todos.json")
 SETTINGS = os.path.join(DATA, "settings.json")
 
 DEFAULT_SETTINGS = {"model": "claude-sonnet-5-5", "voice": "bm_george", "speed": 1.08, "name": "",
-                    "gestures": True, "wake_word": True, "perm_prompted": {}, "spotify_last": None}
+                    "gestures": True, "wake_word": True, "draw_windows": True, "perm_prompted": {}, "spotify_last": None}
 
 
 WEB_APPS = {  # app name -> (web version, open the panel wide)
@@ -70,10 +70,40 @@ def save_memory(items):
     json.dump(items, open(MEMORY, "w"), indent=1)
 
 
-def memory_prompt():
+HISTORY = os.path.join(DATA, "history.jsonl")  # every conversation turn, kept on this Mac
+
+
+def log_turn(you, zenith):
+    """Keep what was said, so Zenith remembers past conversations across restarts."""
+    if not you.strip() or not zenith.strip():
+        return
+    try:
+        with open(HISTORY, "a") as f:
+            f.write(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M"), "you": you.strip()[:600],
+                                "zenith": zenith.strip()[:900]}) + "\n")
+    except OSError:
+        pass
+
+
+def load_history():
+    try:
+        with open(HISTORY) as f:
+            return [json.loads(l) for l in f if l.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def memory_prompt(recent=14):
     mem = load_memory()
-    return ("\n\nWhat you remember about the user (from earlier conversations):\n" +
-            "\n".join("- " + m for m in mem)) if mem else ""
+    out = ""
+    if mem:
+        out += "\n\nWhat you remember about the user (from earlier conversations):\n" + "\n".join("- " + m for m in mem)
+    hist = load_history()[-recent:]
+    if hist:
+        out += ("\n\nYour most recent conversations with the user (oldest first; use them for context like "
+                "'that', 'again', 'what did I ask yesterday'; search older ones with recall):\n" +
+                "\n".join(f"[{h['t']}] User: {h['you'][:220]} | You: {h['zenith'][:260]}" for h in hist))
+    return out
 
 
 def web_version(name):
@@ -155,7 +185,11 @@ instant. Use panel_act 'list' if unsure what's on the page. Fall back to screens
 - Clipboard: clipboard_read for "what I copied", clipboard_write to hand text back. Notes: note_add/list/remove.
 - "Brief me" / "good morning": call weather, todo_list, list_timers and note_list together, then give a warm \
 3-4 sentence spoken briefing (date, weather, what's on the list, anything notable). Keep it tight.
-- Timers/reminders: set_timer. Weather: weather (shows a card). Lasting facts: remember / forget.
+- Timers/reminders: set_timer. Weather: weather (shows a card).
+- Memory: you remember the user across days. Quietly call remember (no need to announce it) whenever they share \
+something worth knowing next time (a friend's name, a preference, a goal, a plan, a date). Use what you remember \
+naturally, without reciting it. "What do you remember about me": show the facts with show_card and speak one line. \
+"Forget that ...": forget. Older conversations: recall.
 - Use panel_read to see what's in Zenith's panel and panel_control to close/back/expand it (no clicking needed).
 - When Zenith's panel is open, Zenith stays on screen: screenshots show the panel and you can click and type into \
 it like any app (e.g. type code in vscode.dev). To type in VS Code: open it, screenshot, click into the editor, \
@@ -452,8 +486,10 @@ class Brain:
                       f"{day['mintempC']}, rain chance {rain}%, humidity {c['humidity']}%, wind {c['windspeedKmph']} km/h. "
                       f"A card is shown.")
 
-        @tool("remember", "Save a lasting fact about the user or their preferences (name of friends, likes, plans). "
-              "Use when they say 'remember...' or share something clearly worth keeping.", {"fact": str})
+        @tool("remember", "Save a lasting fact about the user: people in their life, likes and dislikes, projects, "
+              "goals, routines, important dates, how they like things done. Use when they say 'remember...' AND, "
+              "without being asked, whenever they mention something worth knowing next time. One short fact per "
+              "call, written so it makes sense on its own. Don't save passwords or anything secret.", {"fact": str})
         async def remember(args):
             mem = load_memory()
             fact = args["fact"].strip()
@@ -461,6 +497,21 @@ class Brain:
                 mem.append(fact)
                 save_memory(mem)
             return ok(f"remembered ({len(mem)} facts)")
+
+        @tool("recall", "Search everything you and the user said in past conversations (older than what's in your "
+              "prompt). Use for 'what did I tell you about...', 'what was that thing from last week'.", {"query": str})
+        async def recall(args):
+            words = [w for w in re.findall(r"[a-z0-9']+", args["query"].lower()) if len(w) > 2]
+            hits = []
+            for h in load_history():
+                blob = (h["you"] + " " + h["zenith"]).lower()
+                score = sum(w in blob for w in words)
+                if score:
+                    hits.append((score, h))
+            hits = sorted(hits, key=lambda x: (x[0], x[1]["t"]), reverse=True)[:12]
+            if not hits:
+                return ok("nothing found in past conversations")
+            return ok("\n".join(f"[{h['t']}] User: {h['you']} | You: {h['zenith']}" for _, h in sorted(hits, key=lambda x: x[1]["t"])))
 
         @tool("forget", "Delete remembered facts containing `text`.", {"text": str})
         async def forget(args):
@@ -527,11 +578,12 @@ class Brain:
             return ok(f"panel {a} done")
 
         @tool("set_zenith_setting", "Turn Zenith's own features on or off: 'gestures' (hand-gesture control via the "
-              "camera) or 'wake_word' (always listening for 'Zenith').", {"name": str, "on": bool})
+              "camera), 'wake_word' (always listening for 'Zenith') or 'draw_windows' (pinching with both hands and "
+              "pulling apart to draw a new agent window).", {"name": str, "on": bool})
         async def set_zenith_setting(args):
             name = args["name"]
-            if name not in ("gestures", "wake_word"):
-                return ok("unknown setting; use gestures or wake_word")
+            if name not in ("gestures", "wake_word", "draw_windows"):
+                return ok("unknown setting; use gestures, wake_word or draw_windows")
             s = save_settings({name: bool(args["on"])})
             await emit({"type": "settings", "settings": s})
             return ok(f"{name} is now {'on' if s[name] else 'off'}")
@@ -686,7 +738,7 @@ class Brain:
             await emit({"type": "todos"})
             return ok("removed")
 
-        return [look, watch, annotate, clear_annotations, live_view, screenshot, click, move_mouse, drag, scroll, type_text, key, wait, open_app, open_url,
+        return [recall, look, watch, annotate, clear_annotations, live_view, screenshot, click, move_mouse, drag, scroll, type_text, key, wait, open_app, open_url,
                 show_web, panel_read, panel_act, panel_control, set_timer, list_timers, cancel_timer, weather, remember, forget, whats_new, clipboard_read, clipboard_write, note_add, note_list, note_remove, set_zenith_setting, applescript, show_card, show_visual, guide_step, clear_visuals, notify, todo_list, todo_add, todo_done, todo_remove]
 
     async def _connect(self):
@@ -732,6 +784,7 @@ class Brain:
                 else:
                     await self.client.query(prompt)
                 buf, streamed = "", False
+                said = []  # what Zenith answered, for its conversation memory
                 async for msg in self.client.receive_response():
                     if isinstance(msg, StreamEvent) and msg.parent_tool_use_id is None:
                         ev = msg.event or {}
@@ -745,9 +798,11 @@ class Brain:
                             while (m := SENTENCE_END.search(buf)):
                                 part, buf = buf[:m.end()].strip(), buf[m.end():]
                                 if part:
+                                    said.append(part)
                                     await self.emit({"type": "speak", "text": part})
                         elif et == "content_block_stop" and buf.strip():
                             if not self.interrupted and not is_skip(buf):
+                                said.append(buf.strip())
                                 await self.emit({"type": "speak", "text": buf.strip()})
                             buf = ""
                     elif isinstance(msg, AssistantMessage):
@@ -760,11 +815,14 @@ class Brain:
                                 if streamed:  # already spoken sentence by sentence: just show it
                                     await self.emit({"type": "caption", "text": b.text.strip()})
                                 else:
+                                    said.append(b.text.strip())
                                     await self.emit({"type": "say", "text": b.text.strip()})
                             elif isinstance(b, ToolUseBlock):
                                 await self.emit({"type": "status", "text": "WORKING"})
                         streamed = False
                     elif isinstance(msg, ResultMessage):
+                        if not text.startswith("[LIVE"):
+                            log_turn(text, " ".join(said))
                         if msg.is_error and not self.interrupted:
                             detail = msg.result or getattr(msg, "subtype", "") or "Claude error"
                             print("claude result error:", getattr(msg, "subtype", ""), msg.result, flush=True)
