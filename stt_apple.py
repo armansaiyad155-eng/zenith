@@ -42,6 +42,8 @@ class AppleSTT:
         self.finals = queue.Queue()
         self.on_partial = None
         self.lock = threading.Lock()
+        self.session = threading.Lock()  # one recognition at a time
+        self.holding = False
         self.active = False
 
     def available(self):
@@ -87,6 +89,8 @@ class AppleSTT:
         return self.p is not None and self.p.poll() is None and self.ready
 
     def begin(self):
+        if self.session.acquire(timeout=4):
+            self.holding = True
         while not self.finals.empty():
             self.finals.get_nowait()
         self.active = True
@@ -100,12 +104,15 @@ class AppleSTT:
     def end(self, timeout=5.0):
         """Blocking: the final transcript, or None if Apple didn't answer in time."""
         self.active = False
-        self._write(b"END\n")
-        t = time.time()
         try:
-            m = self.finals.get(timeout=timeout)
-        except queue.Empty:
-            return None
+            self._write(b"END\n")
+            t = time.time()
+            try:
+                m = self.finals.get(timeout=timeout)
+            except queue.Empty:
+                return None
+        finally:
+            self._release()
         self.log(f"apple stt final in {(time.time() - t) * 1000:.0f} ms")
         return fix_names(m.get("final", "").strip())
 
@@ -115,3 +122,18 @@ class AppleSTT:
             self._write(b"CANCEL\n")
         except Exception:
             pass
+        self._release()
+
+    def _release(self):
+        if self.holding:
+            self.holding = False
+            try:
+                self.session.release()
+            except RuntimeError:
+                pass
+
+    def transcribe(self, samples, timeout=4.0):
+        """Blocking one-shot: a whole clip in, its text out (None if Apple didn't answer)."""
+        self.begin()
+        self.feed(samples)
+        return self.end(timeout)

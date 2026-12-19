@@ -146,19 +146,23 @@ WAKE_RE = None
 
 
 def wake_match(text):
-    """'Zenith, open YouTube' -> 'open YouTube'; 'Zenith.' -> ''; no wake word -> None.
+    """The name can be anywhere: 'Zenith, open YouTube' / 'open YouTube, Zenith' / 'can you, Zenith, open YouTube'
+    -> 'open YouTube' (name and a leading 'hey' dropped); 'Zenith.' -> ''; no name said -> None.
     Speech engines sometimes hear the name as zenit/xenith/senith, so those count too."""
     import re
     global WAKE_RE
     if WAKE_RE is None:
-        WAKE_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay|yo|oh)[\s,]+)?(?:zenith|zenit|zennith|zenath|zeneth|zenyth|xenith|senith|zenix)\b[\s,.!?:-]*(.*)$",
-                             re.I | re.S)
-    m = WAKE_RE.match(text.strip())
-    return None if m is None else m.group(1).strip()
+        WAKE_RE = re.compile(r"(?:\b(?:hey|hi|ok|okay|yo|oh)[\s,]+)?\b(?:zenith|zenit|zennith|zenath|zeneth|zenyth|xenith|senith|zenix)(?:'s)?\b[\s,.!?:-]*",
+                             re.I)
+    if not WAKE_RE.search(text):
+        return None
+    rest = WAKE_RE.sub(" ", text, count=1)
+    return re.sub(r"\s+", " ", rest).strip(" ,.!?:-")
 
 
 async def wake_loop():
-    """Always-on, fully local: when you speak, the clip is transcribed; if it starts with "Zenith", Zenith responds.
+    """Always-on, fully local: everything you say is transcribed on your Mac, but Zenith only responds when the
+    sentence has "Zenith" in it (anywhere). Everything else is ignored and never leaves the Mac.
     Paused while Zenith is speaking or already listening for a command."""
     await asyncio.sleep(3)
     while True:
@@ -174,7 +178,11 @@ async def wake_loop():
             continue
         if audio is None or LISTENER.active or WAKE.cancelled:
             continue
-        text = await asyncio.to_thread(voice.transcribe_array, audio)
+        text = None
+        if APPLE.ok() and not LISTEN_BUSY:  # Apple hears "Zenith" far more reliably than Whisper
+            text = await asyncio.to_thread(APPLE.transcribe, audio)
+        if text is None:
+            text = await asyncio.to_thread(voice.transcribe_array, audio)
         rest = wake_match(text) if text else None
         if rest is None or is_echo(text) or LISTEN_BUSY:
             continue

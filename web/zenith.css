@@ -291,3 +291,6 @@ body.grabbing #cursor { width: 64px; height: 64px; margin: -32px 0 0 -32px; back
 .sptd { font-size: 11px; opacity: .5; font-variant-numeric: tabular-nums; }
 .spempty { opacity: .55; font-size: 13px; text-align: center; padding: 40px 0; }
 
+
+/* nothing above the waveform: no status word, no captions */
+#caption, #status { display: none !important; }

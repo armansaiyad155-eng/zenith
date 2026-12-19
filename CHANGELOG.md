@@ -10,6 +10,8 @@
 - A window's voice task is never dropped if Zenith was already listening; it waits its turn. Live words appear in the right window.
 - "Close everything" leaves windows that are still working.
 - Several requests in one sentence: "play some music, check my email and give me today's tasks" starts the music instantly (your last playlist) and hands the rest to Claude.
+- Always listening, but Zenith only responds when you say "Zenith" somewhere in the sentence (start, middle or end). It now uses Apple's recogniser for this, which catches the name far more reliably.
+- Clean bottom: no status word or captions above the waveform, just the wave.
 - The Music icon is now Spotify: it opens your player, or your playlists if nothing's playing.
 
 ## Round 11 (18 Dec) — from Roamies, plus your requests
