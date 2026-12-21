@@ -20,7 +20,7 @@ DATA = os.path.expanduser("~/Library/Application Support/Zenith")
 TODOS = os.path.join(DATA, "todos.json")
 SETTINGS = os.path.join(DATA, "settings.json")
 
-DEFAULT_SETTINGS = {"model": "claude-sonnet-5-5", "voice": "bm_george", "speed": 1.08, "name": "",
+DEFAULT_SETTINGS = {"model": "claude-haiku-5-5", "voice": "bm_george", "speed": 1.08, "name": "",
                     "gestures": True, "wake_word": True, "draw_windows": True, "perm_prompted": {}, "spotify_last": None,
                     "answer_length": "short", "onboarded": False, "sites_signed_in": []}
 
@@ -833,6 +833,9 @@ class Brain:
             cwd=os.path.expanduser("~"),
             max_turns=60,
             include_partial_messages=True,  # stream text so Zenith starts speaking after the first sentence
+            # voice needs speed over depth: no extended thinking, low effort (Haiku answers in about a second)
+            thinking={"type": "disabled"},
+            effort="low",
         )
         self.client = ClaudeSDKClient(options=opts)
         await self.client.connect()

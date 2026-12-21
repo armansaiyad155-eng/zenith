@@ -208,11 +208,12 @@ class Listener:
                         if now - start > 60:
                             break
                         continue
-                    if self.end_after and now - self.heard_at > self.end_after:
-                        break  # the name was heard: the recognizer's words (not room noise) decide when you're done
+                    if self.end_after and not manual and now - self.heard_at > self.end_after \
+                            and (now - last_voice > min(self.end_after, 0.7) or now - self.heard_at > self.end_after + 1.2):
+                        break  # the recognizer's words (not room noise) decide when you're done
                     if spoke and not self.end_after and now - last_voice > end_silence_s:
                         break
-                    if not spoke and now - start > no_speech_s:
+                    if not spoke and not self.end_after and now - start > no_speech_s:
                         break
                     if now - start > max_s:
                         break

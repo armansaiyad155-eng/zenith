@@ -60,9 +60,13 @@ def sentences(text):
         out.extend(_split_long(cur))
     out = [o for o in out if o.strip()]
     # a long opening sentence starts at its first comma: the first words play sooner
-    if out and len(out[0]) > 70 and "," in out[0][15:]:
-        i = out[0].index(",", 15) + 1
-        out[0:1] = [out[0][:i].strip(), out[0][i:].strip()]
+    # the voice starts as soon as the first chunk is ready, so keep it short: cut a long opening sentence at its
+    # first comma/colon/dash, or failing that before "and/but/so/because/which" (keeps natural phrasing)
+    if out and len(out[0]) > 45:
+        m = re.search(r"^.{12,}?[,:;\u2014\u2013](?=\s)", out[0]) or \
+            re.search(r"^.{20,}?(?=\s(?:and|but|so|because|which|while|when|then)\s)", out[0])
+        if m and len(out[0]) - m.end() > 12:
+            out[0:1] = [m.group(0).strip(), out[0][m.end():].strip()]
     return [o for o in out if o]
 
 

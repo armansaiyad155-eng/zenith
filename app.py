@@ -406,6 +406,10 @@ async def do_listen(manual, target=None):
         LISTEN_TARGET[0] = None
 
 
+# a sentence that isn't finished yet: keep listening through the pause
+UNFINISHED = re.compile(r"(?:\b(?:and|or|but|so|the|a|an|to|of|for|with|in|on|at|my|your|is|are|um|uh|uhh|umm|like|then|that|which|about|from|if|because|me|i|it's|what|how|can you|could you|please)|,)\s*$", re.I)
+
+
 LISTEN_TARGET = [None]  # the agent window the current listen is for (its live words go there)
 
 
@@ -462,14 +466,33 @@ async def _do_listen(manual, target=None):
             break
         await asyncio.sleep(0.05)
     await duck_music()
-    await asyncio.sleep(0.3)
     await send({"type": "status", "text": "LISTENING"})
+    apple = APPLE.ok()
     try:
         LISTENER.live = []
-        rec = asyncio.ensure_future(asyncio.to_thread(LISTENER.record, manual))
-        cap = asyncio.create_task(live_captions(LISTENER, rec))
-        audio = await rec
-        sent = await cap  # returns once the recording has ended and all audio was streamed
+        if apple:
+            # Apple hears every block the moment it's recorded; its live words also decide when you've finished:
+            # a pause after a complete thought ends quickly, a pause mid-sentence ("open the... um") waits for you
+            loop = asyncio.get_running_loop()
+
+            def heard(t):
+                if not t:
+                    return
+                LISTENER.heard_at = time.time()
+                LISTENER.end_after = 2.2 if UNFINISHED.search(t) else 1.0
+                loop.call_soon_threadsafe(lambda: asyncio.ensure_future(
+                    send({"type": "partial", "text": t, "target": LISTEN_TARGET[0]})))
+            APPLE.on_partial = heard
+            await asyncio.to_thread(APPLE.begin)
+            # the always-open mic, with a short rewind: words you start before the mic "opens" are kept
+            audio = await asyncio.to_thread(LISTENER.record, manual, 30.0, 7.0, 1.6, 0.004, APPLE.feed, 0.2,
+                                            WAKE_MIC, 0.6)
+            sent = 0
+        else:
+            rec = asyncio.ensure_future(asyncio.to_thread(LISTENER.record, manual))
+            cap = asyncio.create_task(live_captions(LISTENER, rec))
+            audio = await rec
+            sent = await cap  # returns once the recording has ended and all audio was streamed
     except Exception as e:
         log("mic", e)
         APPLE.cancel()
