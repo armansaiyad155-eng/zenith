@@ -296,7 +296,7 @@ function nearestBtn(card, x, y) {
 }
 function fling(target, dir) {
   if (target && (target.id === 'music' || target.classList?.contains('agentwin'))) return;  // these close only with their ✕
-  if (target === 'web') { closeWeb(); return; }
+  if (target === 'web') { closeWeb(web); return; }
   const c = target;
   const r = c.getBoundingClientRect();
   Object.assign(c.style, { position: 'fixed', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', margin: 0 });
@@ -452,6 +452,30 @@ function spotifyState(m) {
 
 // Notification pill
 let pillT;
+// what Zenith remembers about you: each fact has a ✕ to forget it
+function showMemory(items) {
+  const old = document.getElementById('c-memory');
+  const rows = items.length ? items.map((t) => `<div class="mem-row"><span>${esc(t)}</span><b data-hit="btn" class="mem-x" data-t="${esc(t)}">✕</b></div>`).join('')
+    : '<div class="mem-empty">Nothing yet.</div>';
+  const html = `<div class="eyebrow">Memory · ${items.length}</div><div class="body mem-list">${rows}</div>`;
+  const c = old || makeCard(web ? 'colL' : 'colR', 'dark memory', html, 'c-memory');
+  if (old) { c.querySelector('.eyebrow').textContent = `Memory · ${items.length}`; c.querySelector('.mem-list').innerHTML = rows; }
+  c.querySelectorAll('.mem-x').forEach((b) => (b.onclick = () => { b.parentElement.classList.add('gone'); wsSend({ type: 'memory_forget', text: b.dataset.t }); }));
+}
+// a tiny confirmation (and soft tick) for commands that don't speak: volume, pause, next, close...
+let ackT, actx;
+function ack(icon, text) {
+  $('ackIcon').textContent = icon || '✓'; $('ackText').textContent = text || '';
+  $('ack').classList.add('show');
+  clearTimeout(ackT); ackT = setTimeout(() => $('ack').classList.remove('show'), 1400);
+  try {
+    actx = actx || new AudioContext();
+    const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+    o.frequency.setValueAtTime(1320, t); o.frequency.exponentialRampToValueAtTime(880, t + 0.06);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.05, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+    o.connect(g).connect(actx.destination); o.start(t); o.stop(t + 0.1);
+  } catch {}
+}
 function notify(title, text) {
   $('pillTitle').textContent = title; $('pillText').textContent = text;
   $('pill').classList.add('show');
@@ -547,8 +571,11 @@ function camSnap(withAnno, maxW) {
   const s = Math.max(W / vw, H / vh), dw = vw * s, dh = vh * s;
   ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1);               // mirror, as on screen
   ctx.drawImage(v, (W - dw) / 2, (H - dh) / 2, dw, dh); ctx.restore();
+  // how bright is the view? (sampled before annotations) - a dark room makes vision useless, so say so at once
+  let lum = 0; try { const px = ctx.getImageData(0, 0, W, H).data; let n = 0;
+    for (let i = 0; i < px.length; i += 4 * 97) { lum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]; n++; } lum /= n; } catch {}
   if (withAnno && annos.length) drawAnnosOn(ctx, W, H, performance.now(), false);
-  return { data: c.toDataURL('image/jpeg', 0.72).split(',')[1], w: W, h: H };
+  return { data: c.toDataURL('image/jpeg', 0.72).split(',')[1], w: W, h: H, lum: Math.round(lum) };
 }
 function setEye(mode) { liveOn = mode === 'live';
   const e = $('eye'); e.className = mode ? 'on ' + mode : ''; e.querySelector('span').textContent = mode === 'live' ? 'LIVE' : 'WATCHING'; }
@@ -583,16 +610,22 @@ function connect() {
       case 'web': openWeb(m.url, m.title, m.wide); flashStatus(m.title); break;
       case 'music_card': toggleMusic(); break;
       case 'spotify_pick': spotifyPick(m.items); break;
+      case 'spotify_pick_close': { const p = document.getElementById('sppick'); if (p) closeCard(p); break; }
+      case 'ack': ack(m.icon, m.text); break;
+      case 'memory': showMemory(m.items); break;
+      case 'onboard': startOnboarding(); break;
       case 'spotify_card': spotifyCard(m.playlist); break;
       case 'spotify_state': spotifyState(m); break;
       case 'spotify_tracks': spotifyTracks(m.items); break;
-      case 'close_all': closeAll(); if (web) closeWeb(); break;
-      case 'panel_scroll_cmd': if (web && web.rect) wsSend({ type: 'panel_scroll', x: web.rect.w / 2, y: web.rect.h / 2, dy: m.dy }); break;
+      case 'close_all': closeAll(); closeAllWebs(); break;
+      case 'panel_scroll_cmd': if (web && web.rect) wsSend({ type: 'panel_scroll', wid: web.id, x: web.rect.w / 2, y: web.rect.h / 2, dy: m.dy }); break;
       case 'panel':
+        if (m.name) { const w = findWeb(m.name); if (w) setActiveWeb(w); else if (m.action === 'close') break; }
         if (!web) break;
         if (m.action === 'close') closeWeb();
-        else if (m.action === 'back') wsSend({ type: 'panel_back' });
-        else if (m.action === 'reload') wsSend({ type: 'panel_reload' });
+        else if (m.action === 'close_all') closeAllWebs();
+        else if (m.action === 'back') wsSend({ type: 'panel_back', wid: web.id });
+        else if (m.action === 'reload') wsSend({ type: 'panel_reload', wid: web.id });
         else setWide(m.action === 'expand');
         break;
       case 'notify': notify(m.title, m.text); break;
@@ -620,52 +653,111 @@ $('miniStop').onclick = stopAll;
 function listen(manual = false) { wsSend({ type: 'listen', manual }); }
 function finishListen() { wsSend({ type: 'listen_end' }); }
 
-// ---------------- web panel: sites open INSIDE Zenith (a native WebKit view laid over this card) ----------------
-let web = null; // { card, url, rect }
-function webRect() {
-  const b = web.card.querySelector('.web-body').getBoundingClientRect();
+// ---------------- web panels: sites open INSIDE Zenith, several side by side (each a native WebKit view over its card) ----------------
+let webs = [];   // open sites, oldest first: { id, card, url, host, rect }
+let web = null;  // the active one: last opened, or the one your hand is over (Claude reads/acts on this one)
+const MAX_WEBS = 3;
+let webSeq = 0;
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+function webRect(w = web) {
+  const b = w.card.querySelector('.web-body').getBoundingClientRect();
   return { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height) };
+}
+function setActiveWeb(w) {
+  if (!w || w === web) return;
+  web = w; webs.forEach((x) => x.card.classList.toggle('active', x === w));
+  wsSend({ type: 'panel_focus', wid: w.id });
+}
+// lay the open sites out right-to-left (newest on the right); 2 keep your cards column, 3 use the full width
+function layoutWebs() {
+  const n = webs.length, wide = webs.find((w) => w.card.classList.contains('wide'));
+  document.body.classList.toggle('webopen', n > 0);
+  document.body.classList.toggle('webmulti', n > 2 || !!wide);
+  webs.forEach((w, i) => {
+    const hidden = !!wide && w !== wide;
+    w.card.style.display = hidden ? 'none' : '';
+    wsSend({ type: 'panel_hide', wid: w.id, on: hidden });
+    if (wide || n === 1) { w.card.style.width = w.card.style.right = ''; return; }
+    const left = n > 2 ? 112 : 120 + 330 + 16, gap = 14;
+    const width = Math.min(620, (innerWidth - 112 - left - gap * (n - 1)) / n);
+    w.card.style.width = width + 'px';
+    w.card.style.right = (112 + (n - 1 - i) * (width + gap)) + 'px';
+  });
+  followWebs();
+}
+function followWebs() {  // keep the native views glued to their cards while they animate
+  const t0 = performance.now();
+  (function follow() {
+    webs.forEach((w) => { if (w.card.style.display !== 'none') { w.rect = webRect(w); wsSend({ type: 'panel_rect', wid: w.id, rect: w.rect }); } });
+    if (performance.now() - t0 < 650) requestAnimationFrame(follow);
+  })();
+}
+function findWeb(name) {
+  const n = (name || '').toLowerCase().replace(/^the |^my /, '').trim();
+  if (!n) return null;
+  return webs.find((w) => (w.title || '').toLowerCase() === n || w.host.split('.')[0] === n.replace(/\s/g, '') ||
+    w.host.includes(n.replace(/\s/g, '')) || (w.title || '').toLowerCase().includes(n)) || null;
 }
 function openWeb(url, title, wide) {
   if (!/^https?:\/\//.test(url)) url = 'https://' + url;
-  let host = ''; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch {}
-  if (!web) {
+  const host = hostOf(url);
+  let w = webs.find((x) => x.host === host);  // already open: bring that one up (and go to the page asked for)
+  if (!w) {
+    if (webs.length >= MAX_WEBS) closeWeb(webs[0]);  // the oldest makes room (it reopens instantly later)
     const card = document.createElement('div');
     card.className = 'webcard glass dark';
     card.innerHTML = `<div class="web-bar"><b data-hit="btn" class="wb back">‹</b><b data-hit="btn" class="wb reload">↻</b>
       <span class="web-title"></span><b data-hit="btn" class="wb expand" title="Expand">⤢</b><b data-hit="x" class="wb close">✕</b></div><div class="web-body"><div class="web-loading">Loading…</div></div>`;
     document.body.appendChild(card);
-    card.querySelector('.back').onclick = () => wsSend({ type: 'panel_back' });
-    card.querySelector('.reload').onclick = () => wsSend({ type: 'panel_reload' });
-    card.querySelector('.close').onclick = closeWeb;
-    card.querySelector('.expand').onclick = () => setWide(!web.card.classList.contains('wide'));
-    web = { card };
-    document.body.classList.add('webopen');
-  }
-  web.url = url;
-  web.card.querySelector('.web-title').textContent = title || host;
-  if (wide !== undefined) web.card.classList.toggle('wide', !!wide);
-  requestAnimationFrame(() => { web.rect = webRect(); wsSend({ type: 'panel_open', url, rect: web.rect }); });
+    w = { id: 'p' + (++webSeq), card, host };
+    card.querySelector('.back').onclick = () => wsSend({ type: 'panel_back', wid: w.id });
+    card.querySelector('.reload').onclick = () => wsSend({ type: 'panel_reload', wid: w.id });
+    card.querySelector('.close').onclick = () => closeWeb(w);
+    card.querySelector('.expand').onclick = () => setWide(!w.card.classList.contains('wide'), w);
+    card.addEventListener('mousedown', () => setActiveWeb(w));
+    webs.push(w);
+    if (webs.length > 1) {  // a second site: nobody stays expanded, they go side by side
+      webs.forEach((x) => x.card.classList.remove('wide')); document.body.classList.remove('webwide');
+    }
+  } else if (w.url === url && w.card.style.display !== 'none') { setActiveWeb(w); flashCard(w.card); return; }
+  w.url = url; w.title = title || host;
+  w.card.querySelector('.web-title').textContent = w.title;
+  if (wide !== undefined && webs.length === 1) w.card.classList.toggle('wide', !!wide);
+  web = w; webs.forEach((x) => x.card.classList.toggle('active', x === w));
+  layoutWebs();
+  requestAnimationFrame(() => { w.rect = webRect(w); wsSend({ type: 'panel_open', wid: w.id, url, rect: w.rect }); });
   updateBusy();
 }
-function setWide(on) {
-  if (!web) return;
-  web.card.classList.toggle('wide', on);
+function flashCard(c) { c.classList.remove('flash'); void c.offsetWidth; c.classList.add('flash'); }
+function setWide(on, w = web) {
+  if (!w) return;
+  webs.forEach((x) => x.card.classList.toggle('wide', on && x === w));
   document.body.classList.toggle('webwide', on);
-  // follow the card while its size animates
-  const t0 = performance.now();
-  (function follow() { web.rect = webRect(); wsSend({ type: 'panel_rect', rect: web.rect }); if (performance.now() - t0 < 600) requestAnimationFrame(follow); })();
+  setActiveWeb(w);
+  layoutWebs();
 }
-function closeWeb() {
-  if (!web) return;
-  wsSend({ type: 'panel_close' });
-  document.body.classList.remove('webwide');
-  web.card.remove(); web = null;
-  document.body.classList.remove('webopen');
+function closeWeb(w = web) {
+  if (!w) return;
+  webs = webs.filter((x) => x !== w);
+  const left = webs.length > 0;
+  wsSend({ type: 'panel_close', wid: w.id, left });
+  if (w.card.classList.contains('wide')) document.body.classList.remove('webwide');
+  w.card.remove();
+  web = left ? webs[webs.length - 1] : null;
+  if (web) wsSend({ type: 'panel_focus', wid: web.id });
+  layoutWebs();
   updateBusy();
 }
-addEventListener('resize', () => { if (web) { web.rect = webRect(); wsSend({ type: 'panel_rect', rect: web.rect }); } });
-function inWeb(x, y) { const r = web && web.rect; return r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
+function closeAllWebs() { [...webs].forEach((w) => closeWeb(w)); }
+addEventListener('resize', () => { if (webs.length) layoutWebs(); });
+// is (x, y) over a site? The one under your hand becomes the active one.
+function inWeb(x, y) {
+  for (const w of webs) {
+    const r = w.rect;
+    if (r && w.card.style.display !== 'none' && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) { setActiveWeb(w); return true; }
+  }
+  return false;
+}
 
 // ---------------- waveform ----------------
 let lvl = 0, t0 = 0;
@@ -698,6 +790,7 @@ $('wave').onclick = $('status').onclick = () => (state === 'LISTENING' ? finishL
 // ---------------- keyboard ----------------
 let spaceDown = false;
 addEventListener('keydown', (e) => {
+  if (ob || (document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement !== $('askIn'))) return;
   if (document.activeElement === $('askIn')) { if (e.key === 'Escape') { $('ask').classList.remove('show'); $('askIn').blur(); } return; }
   if (e.code === 'Space' && !spaceDown) { spaceDown = true; listen(true); e.preventDefault(); }
   else if (e.key === 'Escape') { if (state !== 'READY') stopAll(); else if (web) closeWeb(); else closeAll(); }
@@ -738,7 +831,7 @@ let handSeen = false;
     P.x += (T.x - P.x) * k; P.y += (T.y - P.y) * k;
     cur.style.transform = `translate3d(${P.x.toFixed(1)}px, ${P.y.toFixed(1)}px, 0)`;
     // over the in-app site the dot is a native view: move it every frame too, not only per camera frame
-    if (overWeb && web && web.rect) wsSend({ type: 'panel_cursor', x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y), on: true, pinch: pinching });
+    if (overWeb && web && web.rect) wsSend({ type: 'panel_cursor', wid: web.id, x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y), on: true, pinch: pinching });
   }
   requestAnimationFrame(renderCursor);
 })();
@@ -747,7 +840,7 @@ const fsy = new OneEuro(1.0, 0.02);
 // the same feel for Zenith's own cards: a local 60 fps scroller with momentum
 const localS = { v: 0, want: 0, t: 0, run: false, last: 0, el: null };
 function scrollVel(v, release) {
-  if (inWeb(P.x, P.y)) { wsSend({ type: 'panel_scrollv', x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y), v: Math.round(release ? localS.want : v) }); if (!release) localS.want = v; return; }
+  if (inWeb(P.x, P.y)) { wsSend({ type: 'panel_scrollv', wid: web.id, x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y), v: Math.round(release ? localS.want : v) }); if (!release) localS.want = v; return; }
   if (!localS.run) localS.el = document.elementFromPoint(P.x, P.y)?.closest('.body, .list');
   if (!localS.el) return;
   if (!release) { localS.want = v; localS.t = performance.now(); }
@@ -960,7 +1053,7 @@ function handleHand(lm, keepDraw) {
     overWeb = true;
     cur.classList.remove('on');
     setHover(null);
-    if (pinching && !wasPinch) wsSend({ type: 'panel_click', x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y) });
+    if (pinching && !wasPinch) wsSend({ type: 'panel_click', wid: web.id, x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y) });
   } else if (overWeb) { overWeb = false; wsSend({ type: 'panel_cursor', on: false }); }
 
   const el = nowOverWeb ? null : hitAt(P.x, P.y);
@@ -1024,7 +1117,7 @@ async function saveSetting(k, v) {
 $('tgGest').onclick = () => saveSetting('gestures', !$('tgGest').classList.contains('on'));
 $('tgWake').onclick = () => saveSetting('wake_word', !$('tgWake').classList.contains('on'));
 $('tgDraw').onclick = () => saveSetting('draw_windows', !$('tgDraw').classList.contains('on'));
-addEventListener('keydown', (e) => { if (document.activeElement !== $('askIn') && (e.key === 'g' || e.key === 'G')) $('tgGest').click(); });
+addEventListener('keydown', (e) => { if (!ob && document.activeElement?.tagName !== 'INPUT' && (e.key === 'g' || e.key === 'G')) $('tgGest').click(); });
 
 // ---------------- boot ----------------
 setStatus('READY');
@@ -1033,5 +1126,123 @@ initCamera();
 setTimeout(async () => {
   const s = await (await fetch('/api/settings')).json();
   applyToggles(s);
+  if (!s.onboarded || !(s.name || '').trim()) { startOnboarding(); return; }  // first launch: set Zenith up
   notify('Zenith', `Good to see you, ${s.name}. Say “Zenith”, hold up your palm, or press space to talk.`);
 }, 900);
+
+// ---------------- onboarding: name (required), answer length, voice, sign-ins (optional), quick tour ----------------
+const OB_SITES = [
+  { id: 'google', name: 'Google', sub: 'Gmail · Calendar · YouTube · Drive', icon: 'mail', url: 'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmail.google.com%2Fmail%2F' },
+  { id: 'whatsapp', name: 'WhatsApp', sub: 'Scan the QR code with your phone', icon: 'whatsapp', url: 'https://web.whatsapp.com', manual: true },
+  { id: 'spotify', name: 'Spotify', sub: 'Music, played inside Zenith', icon: 'spotify', url: 'https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F' },
+  { id: 'x', name: 'X', sub: 'Your feed and posts', icon: 'x', url: 'https://x.com/i/flow/login' },
+  { id: 'github', name: 'GitHub', sub: 'Repos and notifications', icon: 'github', url: 'https://github.com/login' },
+  { id: 'discord', name: 'Discord', sub: 'Servers and DMs', icon: 'discord', url: 'https://discord.com/login', manual: true },
+  { id: 'chatgpt', name: 'ChatGPT', sub: '', icon: 'chatgpt', url: 'https://chatgpt.com/auth/login' },
+];
+const OB_VOICES = [
+  { id: 'bm_george', name: 'George', sub: 'British · calm' }, { id: 'af_heart', name: 'Heart', sub: 'American · warm' },
+  { id: 'am_michael', name: 'Michael', sub: 'American · steady' }, { id: 'bf_emma', name: 'Emma', sub: 'British · bright' },
+];
+const OB_LEN = [
+  { id: 'short', name: 'Short', sub: 'One or two sentences. Straight to the point.' },
+  { id: 'balanced', name: 'Balanced', sub: 'A few sentences when it helps.' },
+  { id: 'detailed', name: 'Detailed', sub: 'Thorough answers; long ones go on a card.' },
+];
+let ob = null;  // { step, s: settings, signins, away }
+const postSettings = async (o) => (await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(o) })).json();
+async function startOnboarding() {
+  const s = await (await fetch('/api/settings')).json();
+  ob = { step: 0, s, signins: {} };
+  let el = $('onboard');
+  if (!el) { el = document.createElement('div'); el.id = 'onboard'; document.body.appendChild(el); }
+  el.className = 'show';
+  renderOnboarding();
+}
+function obChoice(list, cur, cls) {
+  return `<div class="ob-choices ${cls}">` + list.map((o) => `<div class="ob-choice glass dark${o.id === cur ? ' sel' : ''}" data-hit="btn" data-id="${o.id}">
+    <div class="ob-cname">${esc(o.name)}</div><div class="ob-csub">${esc(o.sub)}</div>${cls === 'voices' ? '<b class="ob-play" data-hit="btn">▶</b>' : ''}</div>`).join('') + '</div>';
+}
+function renderOnboarding() {
+  const el = $('onboard'), s = ob.s, N = 5;
+  const dots = `<div class="ob-dots">${Array.from({ length: N }, (_, i) => `<i class="${i === ob.step ? 'on' : i < ob.step ? 'done' : ''}"></i>`).join('')}</div>`;
+  let body = '', next = 'Continue', back = ob.step > 0, skip = '';
+  if (ob.step === 0) {
+    body = `<img class="ob-logo" src="/web/icons/zenith.png" alt=""><h1>Hi, I'm Zenith.</h1><p>Your assistant that listens, sees and acts, right here on your Mac. First, what should I call you?</p>
+      <input id="obName" class="ob-input" placeholder="Your name" maxlength="40" autocomplete="off" value="${esc(s.name || '')}">`;
+  } else if (ob.step === 1) {
+    body = `<h1>How long should my answers be?</h1><p>You can change this any time. Just say “Zenith, keep it short”.</p>${obChoice(OB_LEN, s.answer_length || 'short', 'len')}`;
+  } else if (ob.step === 2) {
+    body = `<h1>Pick my voice</h1><p>Tap ▶ to hear it.</p>${obChoice(OB_VOICES, s.voice || 'bm_george', 'voices')}`;
+  } else if (ob.step === 3) {
+    body = `<h1>Sign in to your sites <span class="ob-opt">optional</span></h1><p>Sites open inside Zenith. Sign in once and I can read your email, play your music and more. You stay signed in.</p>
+      <div class="ob-sites">${OB_SITES.map((x) => { const ok = ob.signins[x.id];
+        return `<div class="ob-site glass dark${ok ? ' ok' : ''}"><img src="/web/icons/${x.icon}.png" alt=""><div class="ob-sname"><b>${esc(x.name)}</b><span>${esc(x.sub)}</span></div>
+        ${ok ? '<span class="ob-check">✓ Signed in</span>' : `<b class="ob-btn" data-hit="btn" data-site="${x.id}">Sign in</b>`}</div>`; }).join('')}</div>`;
+    next = 'Continue'; skip = '<b class="ob-skip" data-hit="btn">Skip for now</b>';
+    fetch('/api/signins').then((r) => r.json()).then((r) => {
+      const changed = OB_SITES.some((x) => !!r[x.id] !== !!ob.signins[x.id]);
+      ob.signins = r; if (changed && ob && ob.step === 3 && !ob.away) renderOnboarding();
+    }).catch(() => {});
+  } else {
+    body = `<h1>You're all set${s.name ? ', ' + esc(s.name) : ''}.</h1><div class="ob-tour">
+      <div><b>🎙 Say “Zenith…”</b><span>anywhere in a sentence: “play some music, Zenith”.</span></div>
+      <div><b>✋ Hold up your palm</b><span>or press space to talk. Make a fist to stop me.</span></div>
+      <div><b>☝️ Point and pinch</b><span>to click; pinch and drag to scroll or move cards.</span></div>
+      <div><b>⚙️ “Zenith, open settings”</b><span>anytime. “Run setup again” brings this back.</span></div></div>`;
+    next = 'Start using Zenith';
+  }
+  el.innerHTML = `<div class="ob-card glass dark">${dots}<div class="ob-body">${body}</div>
+    <div class="ob-foot">${back ? '<b class="ob-back" data-hit="btn">Back</b>' : '<span></span>'}<span class="ob-right">${skip}<b class="ob-next${ob.step === 0 && !(s.name || '').trim() ? ' off' : ''}" data-hit="btn">${next}</b></span></div></div>`;
+  const nameIn = $('obName');
+  if (nameIn) {
+    setTimeout(() => nameIn.focus(), 50);
+    nameIn.oninput = () => { s.name = nameIn.value; el.querySelector('.ob-next').classList.toggle('off', !nameIn.value.trim()); };
+    nameIn.onkeydown = (e) => { if (e.key === 'Enter') obNext(); };
+  }
+  el.querySelectorAll('.ob-choice').forEach((c) => (c.onclick = (e) => {
+    const id = c.dataset.id;
+    if (ob.step === 1) s.answer_length = id; else s.voice = id;
+    if (ob.step === 2) wsSend({ type: 'voice_preview', voice: id });
+    el.querySelectorAll('.ob-choice').forEach((x) => x.classList.toggle('sel', x === c));
+  }));
+  el.querySelectorAll('.ob-btn').forEach((b) => (b.onclick = () => obSignIn(OB_SITES.find((x) => x.id === b.dataset.site))));
+  const q = (sel, fn) => { const b = el.querySelector(sel); if (b) b.onclick = fn; };
+  q('.ob-next', obNext); q('.ob-skip', obNext); q('.ob-back', () => { ob.step--; renderOnboarding(); });
+}
+async function obNext() {
+  const s = ob.s;
+  if (ob.step === 0) { s.name = (s.name || '').trim(); if (!s.name) { $('obName')?.classList.add('shake'); setTimeout(() => $('obName')?.classList.remove('shake'), 500); return; } await postSettings({ name: s.name }); }
+  if (ob.step === 1) await postSettings({ answer_length: s.answer_length || 'short' });
+  if (ob.step === 2) await postSettings({ voice: s.voice || 'bm_george' });
+  if (ob.step === 4) {
+    await postSettings({ onboarded: true });
+    $('onboard').classList.remove('show');
+    ob = null;
+    wsSend({ type: 'onboarded' });
+    return;
+  }
+  ob.step++; renderOnboarding();
+}
+// sign in: the setup steps aside, the site opens big inside Zenith, and a "Done" button brings setup back
+function obSignIn(site) {
+  ob.away = site;
+  $('onboard').classList.add('away');
+  openWeb(site.url, site.name, true);
+  let bar = $('obDone');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'obDone'; bar.className = 'glass dark'; document.body.appendChild(bar); }
+  bar.innerHTML = `<span>Sign in to <b>${esc(site.name)}</b>, then</span><b class="ob-btn" data-hit="btn">Done ✓</b>`;
+  bar.classList.add('show');
+  bar.querySelector('.ob-btn').onclick = async () => {
+    const w = webs.find((x) => x.host === hostOf(site.url)) || web;
+    if (w) closeWeb(w);
+    bar.classList.remove('show');
+    if (site.manual) {  // no login cookie to check (WhatsApp, Discord): your word counts
+      const s = await (await fetch('/api/settings')).json();
+      await postSettings({ sites_signed_in: [...new Set([...(s.sites_signed_in || []), site.id])] });
+    }
+    ob.away = null;
+    $('onboard').classList.remove('away');
+    renderOnboarding();
+  };
+}

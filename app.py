@@ -60,6 +60,9 @@ async def emit(ev):
     t = ev["type"]
     if t in ("speak", "say") and LIVE["task"]:
         LIVE["said"] = (LIVE.get("said", []) + [ev["text"]])[-6:]  # recap for when the live session refreshes
+    if t == "agent_say":  # a window wants to talk: wait until Zenith is free, never talk over the conversation
+        asyncio.create_task(agent_say(ev))
+        return
     if t == "speak":  # a streamed sentence: voice it now, the caption comes with the full text
         await say_q.put((GEN, {"type": "say", "text": ev["text"]}))
     elif t == "caption":
@@ -72,6 +75,24 @@ async def emit(ev):
         if ev["type"] == "error":
             log("error", ev["text"])
         await send(ev)
+
+
+def first_sentence(text, words=16):
+    s = re.split(r"(?<=[.!?])\s+", re.sub(r"[*_#`]", "", text.strip()))[0]
+    w = s.split()
+    return " ".join(w[:words]) + ("…" if len(w) > words else "")
+
+
+async def agent_say(ev):
+    """Windows speak only in the gaps: after Zenith finishes talking or thinking (up to a minute), in one line."""
+    for _ in range(600):
+        if not BRAIN.lock.locked() and not PLAYER.busy() and not LISTENER.active and not LISTEN_BUSY:
+            await asyncio.sleep(0.5)
+            if not BRAIN.lock.locked() and not PLAYER.busy() and not LISTENER.active:
+                break
+        await asyncio.sleep(0.1)
+    text = ev["text"] if ev.get("question") else first_sentence(ev["text"])
+    await say_q.put((GEN, {"type": "say", "text": text}))
 
 
 GEN = 0  # bumped on stop: queued speech from before is dropped
@@ -90,7 +111,7 @@ async def speaker():
             if gen != GEN:
                 break
             try:
-                samples, sr = await asyncio.to_thread(voice.speak, part, s["voice"], s["speed"])
+                samples, sr = await asyncio.to_thread(voice.speak, part, ev.get("voice") or s["voice"], s["speed"])
                 LAST_SAID.append(part)
                 del LAST_SAID[:-12]
                 if gen == GEN:
@@ -191,6 +212,14 @@ async def stop_all():
 LAST_SAID = []  # recent things Zenith said, to drop transcripts of its own voice
 
 
+def said_by_zenith(text):
+    """Zenith said its own name just now (e.g. "Zenith's panel is open"): hearing that is not you calling it."""
+    if time.time() - LAST_SPOKE[0] > 4:
+        return False
+    t = re.sub(r"[^a-z ]", "", text.lower())
+    return any(len(t) > 6 and (t in re.sub(r"[^a-z ]", "", s.lower())) for s in LAST_SAID[-4:])
+
+
 def is_echo(text):
     """Did the mic just hear Zenith's own voice? Only counts while Zenith is speaking or just stopped (3 s), and
     a command you give (like "play some music") is never an echo, even if Zenith said those words earlier."""
@@ -254,11 +283,17 @@ async def wake_round():
         APPLE.start()
     if True:
         s = brain_mod.settings()
-        if not s.get("wake_word", True) or LISTENER.active or PLAYER.busy():
+        if not s.get("wake_word", True) or LISTENER.active:
             await asyncio.sleep(0.3)
             return
+        speaking = PLAYER.busy()
+        if not speaking and time.time() - LAST_SPOKE[0] < 0.8:  # the room still rings with Zenith's last words
+            await asyncio.sleep(0.2)
+            return
         try:
-            audio = await asyncio.to_thread(WAKE.record, False, 12.0, 30.0, 1.2)
+            # while Zenith talks, only a clearly louder voice than its own echo counts (say "Zenith" to cut in)
+            audio = await asyncio.to_thread(WAKE.record, False, 8.0 if speaking else 12.0, 30.0, 1.2,
+                                            0.03 if speaking else 0.004)
         except Exception as e:
             log("wake mic", e)
             await asyncio.sleep(2)
@@ -271,7 +306,7 @@ async def wake_round():
         if text is None:
             text = await asyncio.to_thread(voice.transcribe_array, audio)
         rest = wake_match(text) if text else None
-        if rest is None or is_echo(text) or LISTEN_BUSY:
+        if rest is None or is_echo(text) or said_by_zenith(text) or LISTEN_BUSY:
             return
         log("wake", repr(text))
         if rest.lower().strip(" .!") in ("stop", "cancel", "never mind", "nevermind", "shut up", "quiet", "be quiet"):
@@ -285,6 +320,8 @@ async def wake_round():
             asyncio.create_task(handle(rest))
             await asyncio.sleep(0.6)  # let the reply start; the loop itself pauses while Zenith speaks
         else:  # just "Zenith": no spoken "Yes?", the waveform simply starts listening for the command
+            if PLAYER.busy() or BRAIN.lock.locked():
+                await stop_all()
             await send({"type": "wake"})
             await do_listen(False)
 
@@ -455,7 +492,15 @@ async def handle(text):
             asyncio.create_task(aw.follow_up(text))
             return
     if SPOT_PICK and time.time() - SPOT_PICK["at"] < 45:  # Zenith just asked "which playlist?"
-        item = pick_playlist(text, SPOT_PICK["items"])
+        try:
+            cmd = fast.match(text, BRAIN.panel_open)
+        except Exception:
+            cmd = None
+        # a real command ("next song", "open gmail") is not an answer: drop the question and just do it
+        item = None if cmd and cmd[0][:2] != ("spotify", "play_name") else pick_playlist(text, SPOT_PICK["items"])
+        if not item:
+            SPOT_PICK.clear()
+            await send({"type": "spotify_pick_close"})
         if item:
             SPOT_PICK.clear()
             await spotify_play(item)
@@ -470,7 +515,11 @@ async def handle(text):
         await AGENTS.start(wid, m.group(1).strip())
         await send({"type": "status", "text": "READY"})
         return
-    parts = split_requests(text)
+    try:  # the whole sentence may be one instant command ("open youtube and search lofi beats")
+        whole = fast.match(text, BRAIN.panel_open)
+    except Exception:
+        whole = None
+    parts = split_requests(text) if not whole else [text]
     if len(parts) > 1:  # "play some music, check my email and give me today's tasks": several requests at once
         quick, rest = [], []
         for p in parts:
@@ -507,6 +556,35 @@ def split_requests(text):
     return parts if len(parts) > 1 else [text]
 
 
+async def ack_for(actions):
+    """What to flash for a command that doesn't speak (#7: never leave the user guessing)."""
+    a = actions[-1]
+    if a[0] == "osa" and "volume" in a[1]:
+        await asyncio.sleep(0.15)
+        r = await asyncio.to_thread(fast.subprocess.run, ["osascript", "-e", "get volume settings"], capture_output=True, text=True)
+        m = re.search(r"output volume:(\d+).*output muted:(\w+)", r.stdout)
+        if m:
+            vol, muted = int(m.group(1)), m.group(2) == "true"
+            return ("🔇", "Muted") if muted else ("🔈" if vol < 34 else "🔉" if vol < 67 else "🔊", f"{vol}%")
+        return ("🔉", "Volume")
+    if a[0] == "spotify":
+        return {"pause": ("⏸", "Paused"), "play": ("▶", "Playing"), "next": ("⏭", "Next song"),
+                "prev": ("⏮", "Previous song")}.get(a[1])
+    if a[0] == "ui":
+        ev = a[1]
+        if ev.get("type") == "panel":
+            return {"close": ("✕", f"Closed {ev.get('name') or ''}".strip()), "close_all": ("✕", "Closed all sites"),
+                    "back": ("‹", "Back"), "reload": ("↻", "Reloaded"), "expand": ("⤢", "Expanded"),
+                    "shrink": ("⤡", "Smaller")}.get(ev.get("action"))
+        if ev.get("type") == "close_all":
+            return ("✕", "Cleared")
+        if ev.get("type") == "panel_scroll_cmd":
+            return ("↓" if ev.get("dy", 0) > 0 else "↑", "Scrolled")
+    if a[0] == "stop":
+        return ("■", "Stopped")
+    return None
+
+
 async def run_fast(actions, t0, text, done=True):
     spoke = False
     for a in actions:
@@ -525,6 +603,12 @@ async def run_fast(actions, t0, text, done=True):
             spoke = True
         elif kind == "spotify":
             spoke = await spotify_action(*a[1:]) or spoke
+        elif kind == "memory":
+            mem = brain_mod.load_memory()
+            await send({"type": "memory", "items": mem})
+            await emit({"type": "say", "text": f"I remember {len(mem)} things about you. Tap the cross on any to forget it."
+                        if mem else "Nothing yet. Tell me things worth remembering and I'll keep them."})
+            spoke = True
         elif kind == "spotify_last":
             await spotify_play(dict(spot_last()))
     if not done:
@@ -532,6 +616,9 @@ async def run_fast(actions, t0, text, done=True):
     if spoke:
         await emit({"type": "done"})
     else:
+        a = await ack_for(actions)
+        if a:
+            await send({"type": "ack", "icon": a[0], "text": a[1]})
         await send({"type": "status", "text": "READY"})
     log(f"fast {text!r} in {(time.time() - t0) * 1000:.0f} ms")
 
@@ -638,13 +725,16 @@ async def spotify_show():
     await send({"type": "spotify_state", **(await SPOTIFY.state())})
 
 
-async def spotify_play(item):
+HINTED = {}
+
+
+async def spotify_play(item, hint=False):
     global SPOT_POLL
     DUCKED[0] = False
     SPOT_LAST.clear(); SPOT_LAST.update(item)
     brain_mod.save_settings({"spotify_last": {k: item.get(k) for k in ("name", "href", "art")}})  # kept across restarts
     await send({"type": "spotify_card", "playlist": item})
-    await emit({"type": "say", "text": f"Playing {item['name']}."})
+    await emit({"type": "say", "text": f"Playing {item['name']}." + (" Say 'switch playlist' to change it." if hint else "")})
     ok = await SPOTIFY.play(item["href"])
     if SPOT_POLL is None or SPOT_POLL.done():
         SPOT_POLL = asyncio.create_task(spotify_poll())
@@ -664,7 +754,7 @@ async def spotify_action(op, arg=None):
         return False
     if op == "open":  # the Spotify icon: the player if something is playing, otherwise pick a playlist
         st = await SPOTIFY.state()
-        op = "show" if st.get("playing") or st.get("title") else "pick"
+        op = "show" if st.get("playing") or st.get("title") else "choose"
         if op == "show":
             await spotify_show()
             return False
@@ -680,7 +770,11 @@ async def spotify_action(op, arg=None):
         if op == "play":
             await SPOTIFY.control("play")
             return False
-    if op == "pick":
+    if op == "pick" and spot_last().get("href"):  # "play some music": carry on with your last playlist, no question
+        await spotify_play(dict(spot_last()), hint=not HINTED.get("switch"))
+        HINTED["switch"] = True
+        return True
+    if op in ("pick", "choose"):
         await send({"type": "status", "text": "SPOTIFY"})
         items = await SPOTIFY.library()
         st = await SPOTIFY.state()
@@ -822,7 +916,28 @@ def install_hotkey():
         _hk = (AppKit.NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(AppKit.NSEventMaskKeyDown, glob),
                AppKit.NSEvent.addLocalMonitorForEventsMatchingMask_handler_(AppKit.NSEventMaskKeyDown, local))
         log("hotkey", HOTKEY, "ready")
+        keep_app_awake()
     AppHelper.callAfter(go)
+
+
+_ACTIVITY = []
+
+
+def keep_app_awake():
+    """Zenith must keep working while its window is behind other apps: no App Nap, and its page is never
+    frozen for being hidden (that froze commands for minutes until the window came back to the front)."""
+    import Foundation
+    try:
+        pi = Foundation.NSProcessInfo.processInfo()
+        opts = Foundation.NSActivityUserInitiatedAllowingIdleSystemSleep | Foundation.NSActivityLatencyCritical
+        _ACTIVITY.append(pi.beginActivityWithOptions_reason_(opts, "Zenith listens and acts in the background"))
+    except Exception as e:
+        log("activity", e)
+    wv = main_webview()
+    if wv is not None:
+        import panel as _p
+        _p.keep_awake(wv)
+        log("background throttling off")
 
 
 # ---------- http ----------
@@ -856,7 +971,7 @@ async def ws_handler(req):
                 asyncio.create_task(spotify_play(m["item"]))
             elif t == "panel_hide":
                 if PANEL is not None:
-                    PANEL.hide(bool(m.get("on")))
+                    PANEL.hide(bool(m.get("on")), m.get("wid"))
             elif t == "spotify_tracks":
                 async def _tracks():
                     await send({"type": "spotify_tracks", "items": await SPOTIFY.tracks(spot_last().get("href"))})
@@ -869,7 +984,19 @@ async def ws_handler(req):
             elif t == "cam_frame":
                 fut = CAM_WAIT.get(m.get("id"))
                 if fut and not fut.done():
-                    fut.set_result({k: m.get(k) for k in ("data", "w", "h", "error") if m.get(k) is not None})
+                    fut.set_result({k: m.get(k) for k in ("data", "w", "h", "error", "lum") if m.get(k) is not None})
+            elif t == "voice_preview":  # onboarding: hear a voice before choosing it
+                PLAYER.stop()
+                nm = brain_mod.settings().get("name") or ""
+                await say_q.put((GEN, {"type": "say", "voice": m.get("voice"),
+                                       "text": f"Hi{(' ' + nm) if nm else ''}, I'm Zenith. This is how I'd sound."}))
+            elif t == "onboarded":  # setup finished
+                nm = brain_mod.settings().get("name") or ""
+                await emit({"type": "say", "text": f"All set{', ' + nm if nm else ''}. Say Zenith whenever you need me."})
+            elif t == "memory_forget":
+                mem = [x for x in brain_mod.load_memory() if x != m.get("text")]
+                brain_mod.save_memory(mem)
+                await send({"type": "memory", "items": mem})
             elif t == "agent_close":
                 asyncio.create_task(AGENTS.close(m["id"]))
             elif t == "listen":
@@ -882,25 +1009,27 @@ async def ws_handler(req):
             elif t == "reset":
                 await BRAIN.reset()
             elif t == "panel_open":
-                PANEL.open(m["url"], m["rect"])
+                PANEL.open(m.get("wid", "w0"), m["url"], m["rect"])
                 BRAIN.panel_open = True
             elif t == "panel_rect":
-                PANEL.set_rect(m["rect"])
+                PANEL.set_rect(m.get("wid", "w0"), m["rect"])
+            elif t == "panel_focus":
+                PANEL.focus(m.get("wid"))
             elif t == "panel_close":
-                PANEL.close()
-                BRAIN.panel_open = False
+                PANEL.close(m.get("wid"))
+                BRAIN.panel_open = bool(m.get("left"))
             elif t == "panel_back":
-                PANEL.back()
+                PANEL.back(m.get("wid"))
             elif t == "panel_reload":
-                PANEL.reload()
+                PANEL.reload(m.get("wid"))
             elif t == "panel_click":
-                PANEL.click(m["x"], m["y"])
+                PANEL.click(m["x"], m["y"], m.get("wid"))
             elif t == "panel_scrollv":
-                PANEL.scroll_v(m.get("x", -1), m.get("y", -1), m.get("v", 0))
+                PANEL.scroll_v(m.get("x", -1), m.get("y", -1), m.get("v", 0), m.get("wid"))
             elif t == "panel_scroll":
-                PANEL.scroll(m["x"], m["y"], m["dy"])
+                PANEL.scroll(m["x"], m["y"], m["dy"], m.get("wid"))
             elif t == "panel_cursor":
-                PANEL.cursor(m.get("x", 0), m.get("y", 0), bool(m.get("on")), bool(m.get("pinch")))
+                PANEL.cursor(m.get("x", 0), m.get("y", 0), bool(m.get("on")), bool(m.get("pinch")), m.get("wid"))
     finally:
         sockets.discard(ws)
     return ws
@@ -972,6 +1101,25 @@ async def api_log(req):
     return web.json_response({"ok": True})
 
 
+# signed in to a site = its login cookie exists (names only; values are never read)
+SIGNIN_COOKIES = {"google": ("google.com", ("SID", "__Secure-1PSID")), "x": ("x.com", ("auth_token",)),
+                  "spotify": ("spotify.com", ("sp_dc",)), "github": ("github.com", ("user_session",)),
+                  "chatgpt": ("chatgpt.com", ("__Secure-next-auth.session-token",)),
+                  "claude": ("claude.ai", ("sessionKey",)), "discord": ("discord.com", ("__sdcfduid",))}
+
+
+async def api_signins(req):
+    try:
+        cks = await asyncio.wait_for(PANEL.cookies(asyncio.get_running_loop()), 4)
+    except Exception as e:
+        log("signins", e)
+        cks = []
+    out = {k: any(d.endswith(dom) and n in names for d, n in cks) for k, (dom, names) in SIGNIN_COOKIES.items()}
+    for k in brain_mod.settings().get("sites_signed_in") or []:  # sites with no login cookie (WhatsApp): you said done
+        out[k] = out.get(k) or True
+    return web.json_response(out)
+
+
 async def api_settings(req):
     if req.method == "POST":
         s = brain_mod.save_settings(await req.json())
@@ -980,10 +1128,42 @@ async def api_settings(req):
     return web.json_response(brain_mod.settings())
 
 
+async def screen_state():
+    """One line for Claude: what's open and happening in Zenith right now (#6: instant, correct answers)."""
+    parts = []
+    sites = PANEL.sites() if PANEL else {}
+    if sites:
+        parts.append("sites open: " + ", ".join(h + (" (active)" if w == PANEL.active else "") for w, h in sites.items()))
+    try:
+        st = await asyncio.wait_for(SPOTIFY.state(), 1.0)
+        if st.get("title"):
+            parts.append(f"music: {'playing' if st.get('playing') else 'paused'} '{st.get('title')}'"
+                         + (f" by {st.get('artist')}" if st.get("artist") else "")
+                         + (f" from playlist {spot_last().get('name')}" if spot_last().get("name") else ""))
+        else:
+            parts.append("music: off")
+    except Exception:
+        pass
+    timers = BRAIN.timer_list() if BRAIN else []
+    parts.append("timers: " + (", ".join(f"{t['label']} {t['left'] // 60}m{t['left'] % 60:02d}s left" for t in timers)
+                               if timers else "none running"))
+    wins = [w for w in AGENTS.wins.values() if w.task] if AGENTS else []
+    if wins:
+        parts.append("agent windows: " + "; ".join(
+            f"{(w.task or '')[:50]!r} {'done' if getattr(w, 'finished', False) else 'asking you' if w.asking else 'working'}"
+            for w in wins))
+    if LIVE["task"]:
+        parts.append("live camera mode ON")
+    todos = [t for t in brain_mod.load_todos() if not t.get("done")]
+    parts.append(f"to-dos left: {len(todos)}")
+    return "; ".join(parts)
+
+
 async def start_server(port):
     global say_q, BRAIN, PANEL, AGENTS, SPOTIFY
     import panel as panel_mod
     PANEL = panel_mod.Panel(main_webview)
+    fast.OPEN_SITES = lambda: list(PANEL.sites().values())
     say_q = asyncio.Queue()
     BRAIN = brain_mod.Brain(emit)
     AGENTS = agents_mod.Agents(emit)
@@ -999,6 +1179,11 @@ async def start_server(port):
     BRAIN.on_front = bring_front
     BRAIN.on_panel_read = lambda: PANEL.read(asyncio.get_running_loop())
     BRAIN.on_panel_act = lambda *a: PANEL.act(asyncio.get_running_loop(), *a)
+    BRAIN.on_panel_pick = PANEL.pick
+    BRAIN.state_fn = screen_state
+    BRAIN.restore_timers()
+    brain_mod.clean_memory()
+    BRAIN.on_panel_sites = lambda: list(PANEL.sites().values())
     asyncio.create_task(speaker())
     asyncio.create_task(meter())
     async def keep_wake_alive():
@@ -1019,6 +1204,7 @@ async def start_server(port):
     app.router.add_route("*", "/api/music", api_music)
     app.router.add_post("/api/open", api_open)
     app.router.add_route("*", "/api/settings", api_settings)
+    app.router.add_get("/api/signins", api_signins)
     app.router.add_post("/api/log", api_log)
     app.router.add_static("/web", WEB)
     app.router.add_static("/models", MODELS)

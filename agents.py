@@ -121,8 +121,7 @@ class AgentWindow:
         async def finish(a):
             win.finished = True
             await win.ui("done", summary=a["summary"])
-            await win.emit({"type": "say", "text": a["summary"]})
-            await win.emit({"type": "done"})
+            await win.emit({"type": "agent_say", "id": win.id, "text": a["summary"]})
             return ok("done")
 
         return [progress, add_item, write_draft, ask_confirm, ask_user, read_site, compose_email, copy, finish]
@@ -131,7 +130,7 @@ class AgentWindow:
         self.asked_turn = True
         self.asking, self.asking_at = q, time.time()
         await self.ui("ask", text=q)
-        await self.emit({"type": "say", "text": q})
+        await self.emit({"type": "agent_say", "id": self.id, "text": q, "question": True})
 
     async def start(self, task):
         self.task = task

@@ -102,7 +102,7 @@ class Listener:
         if self.active:
             self._end.set()
 
-    def record(self, manual=False, max_s=30.0, no_speech_s=7.0, end_silence_s=1.1):
+    def record(self, manual=False, max_s=30.0, no_speech_s=7.0, end_silence_s=1.1, floor=0.004):
         """Blocking. Returns float32 audio at 16 kHz, or None if nothing was said."""
         chunks = []
         spoke = False
@@ -130,7 +130,7 @@ class Listener:
                     rms = float(np.sqrt(np.mean(new ** 2)))
                     self.level = rms
                     now = time.time()
-                    thresh = max(0.004, np.median(noise) * 3.5)  # this mic is quiet: noise ~0.0006, speech ~0.005-0.1
+                    thresh = max(floor, np.median(noise) * 3.5)  # this mic is quiet: noise ~0.0006, speech ~0.005-0.1
                     if rms > thresh:
                         voiced += len(new) / SR_IN
                         last_voice = now

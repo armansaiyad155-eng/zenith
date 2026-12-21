@@ -98,46 +98,93 @@ class ZenithPanelDelegate(AppKit.NSObject):
         return None
 
 
+def keep_awake(wv):
+    """Stop macOS/WebKit from freezing a web view while Zenith's window is in the background or covered.
+    Without this, commands sent while Zenith is hidden only run once the window comes back to the front."""
+    for sel, val in (("_setWindowOcclusionDetectionEnabled:", False),):
+        try:
+            if wv.respondsToSelector_(sel):
+                getattr(wv, sel.replace(":", "_"))(val)
+        except Exception:
+            pass
+    try:
+        p = wv.configuration().preferences()
+        for sel in ("_setHiddenPageDOMTimerThrottlingEnabled:", "_setPageVisibilityBasedProcessSuppressionEnabled:",
+                    "_setHiddenPageDOMTimerThrottlingAutoIncreases:"):
+            if p.respondsToSelector_(sel):
+                getattr(p, sel.replace(":", "_"))(False)
+    except Exception:
+        pass
+
+
 class Panel:
+    """Several sites side by side, each a native WKWebView over its own card (wid = the card's id).
+    The 'active' one (last opened, touched or pointed at) is the one Claude reads and acts on."""
     def __init__(self, host_getter):
         self.host_getter = host_getter  # returns the main WKWebView to attach to
-        self.view = None
-        self.view_site = None
-        self.cache = collections.OrderedDict()  # site -> parked WKWebView
+        self.slots = {}  # wid -> {"view", "site", "rect"}
+        self.active = None
+        self.cache = collections.OrderedDict()  # site -> parked WKWebView (closed recently: reopens instantly)
         self.dot = None
-        self.rect = None
         self.delegate = ZenithPanelDelegate.alloc().init()
 
+    @property
+    def view(self):
+        s = self.slots.get(self.active)
+        return s and s["view"]
+
+    @property
+    def rect(self):
+        s = self.slots.get(self.active)
+        return s and s["rect"]
+
+    def pick(self, name):
+        n = name.lower().replace(" ", "").removeprefix("www.")
+        alias = {"gmail": "mail.google", "whatsapp": "whatsapp", "x": "x.com", "twitter": "x.com", "calendar": "calendar.google",
+                 "drive": "drive.google", "youtube": "youtube"}.get(n, n)
+        for w, s in self.slots.items():
+            if alias in s["site"]:
+                self.active = w
+                return True
+        return False
+
+    def sites(self):
+        return {w: s["site"] for w, s in self.slots.items()}
+
     # all public methods are safe to call from any thread
-    def open(self, url, rect):
-        AppHelper.callAfter(self._open, url, rect)
+    def open(self, wid, url, rect):
+        AppHelper.callAfter(self._open, wid, url, rect)
 
-    def set_rect(self, rect):
-        AppHelper.callAfter(self._set_rect, rect)
+    def set_rect(self, wid, rect):
+        AppHelper.callAfter(self._set_rect, wid, rect)
 
-    def close(self):
-        AppHelper.callAfter(self._close)
+    def close(self, wid=None):
+        AppHelper.callAfter(self._close, wid)
 
-    def hide(self, hidden):
-        AppHelper.callAfter(self._hide, hidden)
+    def focus(self, wid):
+        if wid in self.slots:
+            self.active = wid
 
-    def back(self):
-        AppHelper.callAfter(lambda: self.view and self.view.goBack())
+    def hide(self, hidden, wid=None):
+        AppHelper.callAfter(self._hide, hidden, wid)
 
-    def reload(self):
-        AppHelper.callAfter(lambda: self.view and self.view.reload())
+    def back(self, wid=None):
+        AppHelper.callAfter(lambda: self._v(wid) and self._v(wid).goBack())
 
-    def click(self, x, y):
-        AppHelper.callAfter(self._js, CLICK_JS % (int(x), int(y)))
+    def reload(self, wid=None):
+        AppHelper.callAfter(lambda: self._v(wid) and self._v(wid).reload())
 
-    def scroll(self, x, y, dy):
-        AppHelper.callAfter(self._js, SCROLL_JS % (int(x), int(y), int(dy)))
+    def click(self, x, y, wid=None):
+        AppHelper.callAfter(self._js, CLICK_JS % (int(x), int(y)), wid)
 
-    def scroll_v(self, x, y, v):
-        AppHelper.callAfter(self._js, SCROLLV_JS % (int(x), int(y), int(v)))
+    def scroll(self, x, y, dy, wid=None):
+        AppHelper.callAfter(self._js, SCROLL_JS % (int(x), int(y), int(dy)), wid)
+
+    def scroll_v(self, x, y, v, wid=None):
+        AppHelper.callAfter(self._js, SCROLLV_JS % (int(x), int(y), int(v)), wid)
 
     def read(self, loop, max_chars=6000):
-        """Visible text of the page in the panel (title, URL, text). Returns an asyncio future."""
+        """Visible text of the active site (title, URL, text). Returns an asyncio future."""
         js = ("(function(){var t=document.body?document.body.innerText:'';"
               "return JSON.stringify({title:document.title,url:location.href,text:t.slice(0,%d)})})()" % max_chars)
         return self.run_js(loop, js)
@@ -162,10 +209,30 @@ class Panel:
         AppHelper.callAfter(go)
         return fut
 
-    def cursor(self, x, y, on, pinch=False):
+    def cookies(self, loop):
+        """Every cookie in Zenith's web data (shared by all its sites): [(domain, name)]. To see which sites you're
+        signed in to. Only names are read, never values."""
+        fut = loop.create_future()
+
+        def got(cks):
+            out = [(str(c.domain()), str(c.name())) for c in (cks or [])]
+            loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(out))
+
+        def go():
+            WebKit.WKWebsiteDataStore.defaultDataStore().httpCookieStore().getAllCookies_(got)
+        AppHelper.callAfter(go)
+        return fut
+
+    def cursor(self, x, y, on, pinch=False, wid=None):
+        if wid in self.slots:
+            self.active = wid
         AppHelper.callAfter(self._cursor, x, y, on, pinch)
 
     # ---- main thread ----
+    def _v(self, wid):
+        s = self.slots.get(wid or self.active)
+        return s and s["view"]
+
     def _frame(self, r):
         """Page (CSS px, top-left origin) -> a frame in the window's content view."""
         host = self.host_getter()
@@ -188,6 +255,7 @@ class Panel:
         v.setWantsLayer_(True)
         v.layer().setCornerRadius_(16.0)
         v.layer().setMasksToBounds_(True)
+        keep_awake(v)
         # NOT inside the page's WKWebView: subviews there break how WebKit draws the camera video
         self._container().addSubview_positioned_relativeTo_(v, AppKit.NSWindowAbove, host)
         return v
@@ -207,78 +275,96 @@ class Panel:
             d.layer().setBorderWidth_(1.0)
             self.dot = d
         self.dot.setHidden_(True)
-        self._container().addSubview_positioned_relativeTo_(self.dot, AppKit.NSWindowAbove, self.view)
+        self.dot_over = self.view
+        if self.view is not None:
+            self._container().addSubview_positioned_relativeTo_(self.dot, AppKit.NSWindowAbove, self.view)
 
-    def _open(self, url, rect):
+    def _open(self, wid, url, rect):
         host = self.host_getter()
         if host is None:
             return
-        self.rect = rect
         url = url if url.startswith(("http://", "https://")) else "https://" + url
         site = urllib.parse.urlsplit(url).netloc.lower().removeprefix("www.")
-        if self.view is not None and self.view_site != site:
-            self._park()
-        cached = self.cache.pop(site, None)
-        if cached is not None:  # reopened a recent site: show it as you left it, instantly
-            self.view = cached
-            self.view.setFrame_(self._frame(rect))
-            self.view.setHidden_(False)
-            path = urllib.parse.urlsplit(url).path.strip("/")
-            if path:  # a specific page was asked for (e.g. a Gmail draft link): go there
-                self.view.loadRequest_(Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(url)))
-        elif self.view is not None and self.view_site == site:
-            self.view.setFrame_(self._frame(rect))
-            self.view.setHidden_(False)
-            self.view.loadRequest_(Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(url)))
+        req = Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(url))
+        slot = self.slots.get(wid)
+        cached = None
+        if slot is not None and slot["site"] == site:  # same card, same site: just go to the page
+            slot["view"].loadRequest_(req)
         else:
-            self.view = self._make_view(rect, host)
-            self.view.loadRequest_(Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(url)))
-        self.view_site = site
+            if slot is not None:  # this card switches site: park the old one
+                self._park(slot["view"], slot["site"])
+            cached = self.cache.pop(site, None)
+            if cached is not None:  # reopened a recent site: show it as you left it, instantly
+                v = cached
+                v.setHidden_(False)
+                if urllib.parse.urlsplit(url).path.strip("/"):  # a specific page was asked for: go there
+                    v.loadRequest_(req)
+            else:
+                v = self._make_view(rect, host)
+                v.loadRequest_(req)
+            slot = self.slots[wid] = {"view": v, "site": site, "rect": rect}
+        slot["rect"] = rect
+        slot["view"].setFrame_(self._frame(rect))
+        slot["view"].setHidden_(False)
+        self.active = wid
         self._ensure_dot()
-        print("panel open", url, "(cached)" if cached is not None else "", flush=True)
+        print("panel open", wid, url, "(cached)" if cached is not None else "", flush=True)
 
-    def _park(self):
-        """Hide the current site but keep it alive (logged in, scrolled, mid-chat) for an instant reopen."""
-        v, site = self.view, self.view_site
-        self.view = None
+    def _park(self, v, site):
+        """Hide a site but keep it alive (logged in, scrolled, mid-chat) for an instant reopen."""
         if v is None:
             return
         v.evaluateJavaScript_completionHandler_(
             "document.querySelectorAll('video,audio').forEach(function(m){try{m.pause()}catch(e){}})", None)
         v.setHidden_(True)
-        self.cache[site] = v
-        while len(self.cache) > 3:  # keep the 3 most recent; drop the oldest
-            _, old = self.cache.popitem(last=False)
+        old = self.cache.pop(site, None)
+        if old is not None and old is not v:
             old.removeFromSuperview()
+        self.cache[site] = v
+        while len(self.cache) > 4:  # keep the 4 most recent; drop the oldest
+            _, o = self.cache.popitem(last=False)
+            o.removeFromSuperview()
 
-    def _set_rect(self, rect):
-        self.rect = rect
-        if self.view is not None:
-            self.view.setFrame_(self._frame(rect))
+    def _set_rect(self, wid, rect):
+        s = self.slots.get(wid)
+        if s is not None:
+            s["rect"] = rect
+            s["view"].setFrame_(self._frame(rect))
 
-    def _close(self):
-        self._park()
+    def _close(self, wid):
+        for w in ([wid] if wid else list(self.slots)):
+            s = self.slots.pop(w, None)
+            if s is not None:
+                self._park(s["view"], s["site"])
+        if self.active not in self.slots:
+            self.active = next(reversed(self.slots), None) if self.slots else None
         if self.dot is not None:
             self.dot.setHidden_(True)
-        self.rect = None
 
-    def _hide(self, hidden):
-        if self.view is not None:
-            self.view.setHidden_(hidden)
+    def _hide(self, hidden, wid):
+        for w, s in self.slots.items():
+            if wid is None or w == wid:
+                s["view"].setHidden_(hidden)
         if self.dot is not None and hidden:
             self.dot.setHidden_(True)
 
-    def _js(self, code):
-        if self.view is not None:
-            self.view.evaluateJavaScript_completionHandler_(code, None)
+    def _js(self, code, wid=None):
+        v = self._v(wid)
+        if v is not None:
+            v.evaluateJavaScript_completionHandler_(code, None)
 
     def _cursor(self, x, y, on, pinch):
-        if self.dot is None or self.rect is None:
+        r = self.rect
+        if self.dot is None or r is None:
             return
         if not on:
             self.dot.setHidden_(True)
             return
+        if self.view is not None and getattr(self, "dot_over", None) is not self.view:  # pointing at another site
+            self.dot_over = self.view
+            self.dot.removeFromSuperview()
+            self._container().addSubview_positioned_relativeTo_(self.dot, AppKit.NSWindowAbove, self.view)
         s = 10.0 if pinch else 16.0
-        self.dot.setFrame_(self._frame({"x": self.rect["x"] + x - s / 2, "y": self.rect["y"] + y - s / 2, "w": s, "h": s}))
+        self.dot.setFrame_(self._frame({"x": r["x"] + x - s / 2, "y": r["y"] + y - s / 2, "w": s, "h": s}))
         self.dot.layer().setCornerRadius_(s / 2)
         self.dot.setHidden_(False)

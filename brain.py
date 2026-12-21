@@ -21,7 +21,18 @@ TODOS = os.path.join(DATA, "todos.json")
 SETTINGS = os.path.join(DATA, "settings.json")
 
 DEFAULT_SETTINGS = {"model": "claude-sonnet-5-5", "voice": "bm_george", "speed": 1.08, "name": "",
-                    "gestures": True, "wake_word": True, "draw_windows": True, "perm_prompted": {}, "spotify_last": None}
+                    "gestures": True, "wake_word": True, "draw_windows": True, "perm_prompted": {}, "spotify_last": None,
+                    "answer_length": "short", "onboarded": False, "sites_signed_in": []}
+
+# how long spoken answers may be: (rule for Claude, most sentences spoken before the rest goes on a card)
+ANSWER_LENGTH = {
+    "short": ("Spoken replies: ONE or TWO short sentences (about 30 words max). Never more unless asked for detail.", 3),
+    "balanced": ("Spoken replies: two to four sentences.", 5),
+    "detailed": ("Spoken replies: thorough when useful, up to about eight sentences; long material goes on a card.", 9),
+}
+PREF_RE = re.compile(r"\b(?:prefer|prefers|likes? (?:it )?when|wants? (?:me|zenith|you|answers|replies)|don'?t want|"
+                     r"always|never|hates?|call (?:him|her|them|me)|keep (?:it|answers|replies))\b", re.I)
+JUNK_FACT = re.compile(r"(?:~/|/Users/|\.(?:mp4|mov|png|jpe?g|json|py|txt)\b|saved at|file path|https?://)", re.I)
 
 
 WEB_APPS = {  # app name -> (web version, open the panel wide)
@@ -46,6 +57,7 @@ WEB_APPS = {  # app name -> (web version, open the panel wide)
 
 MEMORY = os.path.join(DATA, "memory.json")
 NOTES = os.path.join(DATA, "notes.json")
+TIMERS = os.path.join(DATA, "timers.json")
 
 
 def load_json(path, default):
@@ -93,8 +105,22 @@ def load_history():
         return []
 
 
-def memory_prompt(recent=14):
+def clean_memory():
+    """Drop junk that isn't about the person (file paths, downloads, links). Runs at start-up."""
     mem = load_memory()
+    keep = [m for m in mem if not JUNK_FACT.search(m)]
+    if len(keep) != len(mem):
+        save_memory(keep)
+    return keep
+
+
+def preference_rules():
+    """Things the user told Zenith about how to behave: they apply to every reply, straight away."""
+    return [m for m in load_memory() if PREF_RE.search(m)]
+
+
+def memory_prompt(recent=14):
+    mem = [m for m in load_memory() if not PREF_RE.search(m)]
     out = ""
     if mem:
         out += "\n\nWhat you remember about the user (from earlier conversations):\n" + "\n".join("- " + m for m in mem)
@@ -145,8 +171,10 @@ def save_todos(t):
 
 SYSTEM = """You are Zenith, {name}'s personal AI assistant on their Mac, in the spirit of JARVIS: composed, sharp, \
 a little dry wit, never servile. You are spoken aloud by a voice model, so:
-- Keep spoken replies SHORT: one to three sentences unless asked for detail. No markdown, lists, emoji or URLs in \
-spoken text. Say numbers and times naturally.
+- Each message carries a [Now: ...] line with what is on screen (open sites, music, timers, windows): use it to \
+answer "what's playing / what's open / is my timer done" instantly, without tools or screenshots.
+- Each message may carry [Rules: ...] from the user and a length rule: follow them strictly, they beat defaults.
+- No markdown, lists, emoji or URLs in spoken text. Say numbers and times naturally. No needless caveats.
 - For anything long or visual (a list, a summary, steps, code), call show_card and speak only a one-line summary.
 - "How do I ...?" about an app on screen (show me how, where is, walk me through): DON'T do it for them. Take a \
 screenshot, then guide_step one step at a time (ring the exact control, one short instruction like "Click File"). \
@@ -218,12 +246,50 @@ class Brain:
         self.on_front = None
         self.on_panel_read = None
         self.on_panel_act = None
+        self.state_fn = None  # -> short text of what's on screen (sites, music, timers, windows)
+        self.on_panel_pick = None   # site name -> make it the active panel (False if not open)
+        self.on_panel_sites = lambda: []
         self.timers = {}  # id -> (task, label, due time)
         self.on_mini = None  # fn(bool) set by app: shrink/restore the window
         self.on_cam = None   # async fn(anno: bool) -> {"data","w","h"} | {"error"}: a camera frame (set by app)
         self.on_live = None  # async fn(on: bool, goal: str): live camera mode (set by app)
         import overlay as overlay_mod
         self.overlay = overlay_mod.Overlay()
+
+    def add_timer(self, due, label, late=False):
+        """Timers live in a file, so they survive a restart; when one fires: a chime, Zenith says it, and a Mac
+        notification (seen even when Zenith is hidden)."""
+        tid = uuid.uuid4().hex[:6]
+
+        async def fire():
+            await asyncio.sleep(max(0.0, due - time.time()))
+            self.timers.pop(tid, None)
+            self.save_timers()
+            import subprocess
+            subprocess.Popen(["afplay", "/System/Library/Sounds/Glass.aiff"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            what = "Your timer is done." if label == "Timer" else f"{label}."
+            if late:
+                what = f"While I was off, your {label.lower()} {'finished' if label == 'Timer' else 'came due'}."
+            subprocess.Popen(["osascript", "-e", f"display notification {json.dumps(what)} with title \"Zenith ⏰\" sound name \"Glass\""],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            await self.emit({"type": "notify", "title": "⏰ " + label, "text": "Time's up"})
+            await self.emit({"type": "timers", "items": self.timer_list()})
+            name = settings()["name"]
+            await self.emit({"type": "say", "text": (f"{name}, " if name and label != "Timer" and not late else "") + what})
+            if not self.lock.locked():  # don't reset the status in the middle of an answer
+                await self.emit({"type": "done"})
+        self.timers[tid] = (asyncio.create_task(fire()), label, due)
+        self.save_timers()
+        return tid
+
+    def save_timers(self):
+        save_json(TIMERS, [{"label": l, "due": due} for _, l, due in self.timers.values()])
+
+    def restore_timers(self):
+        for t in load_json(TIMERS, []):
+            if t["due"] > time.time() - 12 * 3600:  # missed while Zenith was off (within 12 h): tell the user
+                self.add_timer(t["due"], t["label"], late=t["due"] < time.time())
+        self.save_timers()
 
     def timer_list(self):
         return [{"label": l, "left": max(0, int(due - time.time()))} for _, l, due in self.timers.values()]
@@ -403,11 +469,17 @@ class Brain:
             await emit({"type": "web", "url": args["url"], "title": args.get("title") or "", "wide": bool(args.get("wide"))})
             return ok("opened in Zenith's panel. It is visible in screenshots and you can click and type in it.")
 
-        @tool("panel_read", "Read the text of the page open in Zenith's panel (title, URL and visible text). Much faster "
-              "than a screenshot: use it to answer questions about what is in the panel.", {})
+        SITE = {"type": "string", "description": "which open site (e.g. 'gmail', 'whatsapp'); empty = the active one"}
+
+        @tool("panel_read", "Read the text of a page open in Zenith (title, URL and visible text). Much faster "
+              "than a screenshot: use it to answer questions about what is in a panel. Several sites can be open "
+              "side by side; pass site to pick one.",
+              {"type": "object", "properties": {"site": SITE}, "required": []})
         async def panel_read(args):
             if not brain.panel_open or not brain.on_panel_read:
                 return ok("No panel is open.")
+            if args.get("site") and brain.on_panel_pick and not brain.on_panel_pick(args["site"]):
+                return ok(f"{args['site']} is not open. Open sites: {brain.on_panel_sites()}")
             try:
                 return ok(await asyncio.wait_for(brain.on_panel_read(), 6))
             except asyncio.TimeoutError:
@@ -417,10 +489,15 @@ class Brain:
               "action: 'click' (target = the button/link's visible text or label, e.g. 'Accept all', 'Continue'), "
               "'type' (target = the field's label/placeholder, e.g. 'Email', or '' for the focused field; text = what "
               "to type; submit = press Enter), 'list' (list the page's buttons, links and fields). Prefer this over "
-              "screenshot+click for anything in the panel.", {"action": str, "target": str, "text": str, "submit": bool})
+              "screenshot+click for anything in the panel.",
+              {"type": "object", "properties": {"action": {"type": "string"}, "target": {"type": "string"},
+                                                "text": {"type": "string"}, "submit": {"type": "boolean"}, "site": SITE},
+               "required": ["action"]})
         async def panel_act(args):
             if not brain.panel_open or not brain.on_panel_act:
                 return ok("No panel is open.")
+            if args.get("site") and brain.on_panel_pick and not brain.on_panel_pick(args["site"]):
+                return ok(f"{args['site']} is not open. Open sites: {brain.on_panel_sites()}")
             try:
                 return ok(await asyncio.wait_for(brain.on_panel_act(args.get("action", "click"), args.get("target", ""),
                                                                     args.get("text", ""), bool(args.get("submit"))), 8))
@@ -432,16 +509,7 @@ class Brain:
         async def set_timer(args):
             secs = max(1.0, float(args["seconds"]))
             label = args.get("label") or "Timer"
-            tid = uuid.uuid4().hex[:6]
-
-            async def fire():
-                await asyncio.sleep(secs)
-                brain.timers.pop(tid, None)
-                await emit({"type": "notify", "title": "⏰ " + label, "text": "Time's up"})
-                await emit({"type": "say", "text": (f"{settings()['name']}, {label}." if settings()['name'] else f"{label}.") if label != "Timer" else "Your timer is done."})
-                if not brain.lock.locked():  # don't reset the status in the middle of an answer
-                    await emit({"type": "done"})
-            brain.timers[tid] = (asyncio.create_task(fire()), label, time.time() + secs)
+            brain.add_timer(time.time() + secs, label)
             await emit({"type": "timers", "items": brain.timer_list()})
             return ok(f"timer set for {secs:.0f}s ({label})")
 
@@ -456,6 +524,7 @@ class Brain:
             for tid, (task, label, _) in list(brain.timers.items()):
                 if want in label.lower():
                     task.cancel(); brain.timers.pop(tid); n += 1
+            brain.save_timers()
             await emit({"type": "timers", "items": brain.timer_list()})
             return ok(f"cancelled {n}")
 
@@ -486,13 +555,16 @@ class Brain:
                       f"{day['mintempC']}, rain chance {rain}%, humidity {c['humidity']}%, wind {c['windspeedKmph']} km/h. "
                       f"A card is shown.")
 
-        @tool("remember", "Save a lasting fact about the user: people in their life, likes and dislikes, projects, "
+        @tool("remember", "Save a lasting fact ABOUT THE PERSON: people in their life, likes and dislikes, projects, "
               "goals, routines, important dates, how they like things done. Use when they say 'remember...' AND, "
               "without being asked, whenever they mention something worth knowing next time. One short fact per "
-              "call, written so it makes sense on its own. Don't save passwords or anything secret.", {"fact": str})
+              "call, written so it makes sense on its own. Never save file paths, downloads, links, app state or "
+              "things you did; never passwords or anything secret.", {"fact": str})
         async def remember(args):
             mem = load_memory()
             fact = args["fact"].strip()
+            if JUNK_FACT.search(fact) or len(fact) > 220:
+                return ok("not saved: only short facts about the person belong in memory")
             if fact and fact not in mem:
                 mem.append(fact)
                 save_memory(mem)
@@ -629,6 +701,9 @@ class Brain:
             f = await brain.on_cam(True) if brain.on_cam else {"error": "no camera"}
             if f.get("error"):
                 return ok("camera unavailable: " + f["error"])
+            if f.get("lum") is not None and f["lum"] < 28:  # too dark to see anything useful
+                return ok(f"TOO DARK (brightness {f['lum']}/255): you can't make anything out. Tell the user in one "
+                          "short sentence that it's too dark and to turn a light on or face a window, then try again.")
             await emit({"type": "tool", "name": "Looking at you"})
             return {"content": [frame_block(f), {"type": "text", "text": (
                 f"Camera view {f['w']}x{f['h']}px, mirror image as the user sees it. Annotation coordinates are "
@@ -771,7 +846,7 @@ class Brain:
                     await self._connect()
                 self.interrupted = False
                 await self.emit({"type": "status", "text": "THINKING"})
-                prompt = f"[{time.strftime('%A %H:%M')}] {text}"
+                prompt = f"[{time.strftime('%A %H:%M')}]{await self.context()} {text}"
                 if images:
                     content = [{"type": "text", "text": prompt}] + [
                         {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}
@@ -785,6 +860,17 @@ class Brain:
                     await self.client.query(prompt)
                 buf, streamed = "", False
                 said = []  # what Zenith answered, for its conversation memory
+                limit = 99 if text.startswith("[LIVE") else ANSWER_LENGTH.get(
+                    settings().get("answer_length"), ANSWER_LENGTH["short"])[1]
+                spoken, overflow = [0], []
+
+                async def speak(part):  # past the length limit, the rest goes on a card instead of being read out
+                    said.append(part)
+                    if spoken[0] < limit:
+                        spoken[0] += 1
+                        await self.emit({"type": "speak", "text": part})
+                    else:
+                        overflow.append(part)
                 stream = self.client.receive_response().__aiter__()
                 while True:
                     try:  # watchdog: if Claude goes silent for 2 minutes, give up and reset rather than hang forever
@@ -805,12 +891,10 @@ class Brain:
                             while (m := SENTENCE_END.search(buf)):
                                 part, buf = buf[:m.end()].strip(), buf[m.end():]
                                 if part:
-                                    said.append(part)
-                                    await self.emit({"type": "speak", "text": part})
+                                    await speak(part)
                         elif et == "content_block_stop" and buf.strip():
                             if not self.interrupted and not is_skip(buf):
-                                said.append(buf.strip())
-                                await self.emit({"type": "speak", "text": buf.strip()})
+                                await speak(buf.strip())
                             buf = ""
                     elif isinstance(msg, AssistantMessage):
                         for b in msg.content:
@@ -822,12 +906,17 @@ class Brain:
                                 if streamed:  # already spoken sentence by sentence: just show it
                                     await self.emit({"type": "caption", "text": b.text.strip()})
                                 else:
-                                    said.append(b.text.strip())
-                                    await self.emit({"type": "say", "text": b.text.strip()})
+                                    for part in re.split(r"(?<=[.!?])\s+", b.text.strip()):
+                                        if part.strip():
+                                            await speak(part.strip())
                             elif isinstance(b, ToolUseBlock):
                                 await self.emit({"type": "status", "text": "WORKING"})
                         streamed = False
                     elif isinstance(msg, ResultMessage):
+                        if overflow and not self.interrupted:
+                            await self.emit({"type": "card", "title": "Full answer", "body": " ".join(said)})
+                            await self.emit({"type": "speak", "text": "The rest is on screen."})
+                            overflow.clear()
                         if not text.startswith("[LIVE"):
                             log_turn(text, " ".join(said))
                         if msg.is_error and not self.interrupted:
@@ -846,6 +935,21 @@ class Brain:
                     self.on_mini(False)
                     await self.emit({"type": "mini", "on": False})
                 await self.emit({"type": "done"})
+
+    async def context(self):
+        """What's on screen right now + the user's rules, sent with every message (cheap, always fresh)."""
+        out = ""
+        try:
+            now = await asyncio.wait_for(self.state_fn(), 1.5) if self.state_fn else ""
+            if now:
+                out += f" [Now: {now}]"
+        except Exception as e:
+            print("state", e, flush=True)
+        rules = preference_rules()
+        if rules:
+            out += " [Rules: " + " ".join(rules) + "]"
+        out += " [Length: " + ANSWER_LENGTH.get(settings().get("answer_length"), ANSWER_LENGTH["short"])[0] + "]"
+        return out
 
     async def prewarm(self):
         """Connect to Claude at launch so the first command doesn't wait for it."""

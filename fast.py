@@ -13,6 +13,11 @@ NAMES = {"youtube": "YouTube", "whatsapp": "WhatsApp", "github": "GitHub", "x": 
          "vs code": "VS Code", "vscode": "VS Code", "visual studio code": "VS Code", "code": "VS Code",
          "chatgpt": "ChatGPT", "linkedin": "LinkedIn", "gmail": "Gmail", "mail": "Gmail"}
 
+SEARCH = {"youtube": ("https://www.youtube.com/results?search_query=", "YouTube"),
+          "google": ("https://www.google.com/search?q=", "Google"), "amazon": ("https://www.amazon.in/s?k=", "Amazon"),
+          "reddit": ("https://www.reddit.com/search/?q=", "Reddit"), "x": ("https://x.com/search?q=", "X"),
+          "twitter": ("https://x.com/search?q=", "X")}
+
 _STOP = r"(?:stop|cancel|never ?mind|shut up|be quiet|quiet|enough)"
 _ON = r"(?:turn on|enable|switch on|start)"
 _OFF = r"(?:turn off|disable|switch off|stop)"
@@ -48,6 +53,18 @@ def fuzzy_app(name):
     return n
 
 
+OPEN_SITES = lambda: []  # hosts of the sites open in Zenith (set by the app)
+
+
+def site_open(name):
+    """Is the site you named (gmail, whatsapp, x...) one of the open panels?"""
+    web = brain_mod.web_version(name)
+    url = web[0] if web else SITES.get(name, name)
+    host = re.sub(r"^https?://(?:www\.)?", "", url).split("/")[0]
+    squashed = name.replace(" ", "")
+    return any(h == host or squashed in h for h in OPEN_SITES())
+
+
 def match(text, panel_open):
     """Returns a list of actions, or None to let Claude handle it.
     Actions: ("ui", event) send to the page, ("say", text), ("stop",), ("setting", key, value)."""
@@ -60,8 +77,27 @@ def match(text, panel_open):
                     r"(?:spotify |music )?(?:song |music )?player(?: back| up)?(?: again)?", t):
         return [("spotify", "show")]
 
+    if re.fullmatch(r"(?:switch|change|pick|choose|swap)(?: the| a| my)? (?:playlist|music)s?|(?:another|a different|other) playlist|"
+                    r"(?:show|open|list)(?: me)? (?:my )?playlists|which playlists(?: do i have)?", t):
+        return [("spotify", "choose")]
+    if re.fullmatch(r"what do you (?:know|remember) about me|(?:show|open)(?: me)? (?:my |your )?memor(?:y|ies)|"
+                    r"what(?:'s| is) in your memory|what have you remembered", t):
+        return [("memory",)]
+    if re.fullmatch(r"(?:run|redo|restart|start|open|show)(?: the)? (?:setup|set up|onboarding|welcome)(?: again)?", t):
+        return [("ui", {"type": "onboard"})]
     if re.fullmatch(_STOP, t):
         return [("stop",)]
+
+    # search a site directly: one load, straight to the results (no home page first)
+    m = (re.fullmatch(r"(?:open |go to )?(youtube|google|amazon|reddit|x|twitter)(?:,)? (?:and |then )?(?:search|look up|find)(?: for)? (.+)", t)
+         or re.fullmatch(r"(?:search|look up|find)(?: for)? (.+?) on (youtube|google|amazon|reddit|x|twitter)", t)
+         or re.fullmatch(r"(?:search|look up)(?: on)? (youtube|google|amazon|reddit|x|twitter) for (.+)", t))
+    if m:
+        a, b = m.group(1), m.group(2)
+        site, q = (a, b) if a in SEARCH else (b, a)
+        import urllib.parse
+        url, title = SEARCH[site]
+        return [("ui", {"type": "web", "url": url + urllib.parse.quote_plus(q.strip()), "title": title})]
 
     # open <app or site>
     m = re.fullmatch(r"(?:open|launch|show|go to|pull up|bring up|start)(?: up)? (?:the |my )?(.+?)(?: app| website| site)?", t)
@@ -83,8 +119,16 @@ def match(text, panel_open):
                             "wide": bool(web and web[1])})]
         return None  # a Mac app or something vaguer: Claude decides
 
-    # the panel
+    # the panel (sites open inside Zenith)
     if panel_open:
+        m = re.fullmatch(r"(?:close|hide|dismiss|exit|quit)(?: the| my)? (.+?)(?: panel| page| window| tab| app| website| site)?", t)
+        if m and m.group(1) not in ("panel", "page", "window", "tab", "it", "this", "that", "everything", "all", "cards",
+                                    "the cards", "all cards", "all the cards", "music", "song", "spotify", "player"):
+            if re.fullmatch(r"(?:all|both|every)(?: the)? (?:sites|panels|pages|tabs|windows)", m.group(1)):
+                return [("ui", {"type": "panel", "action": "close_all"})]
+            name = fuzzy_app(m.group(1))
+            if site_open(name):
+                return [("ui", {"type": "panel", "action": "close", "name": NAMES.get(name, name)})]
         if re.fullmatch(r"(?:close|hide|dismiss|exit|quit)(?: the)?(?: panel| page| window| tab| it| this| that)?", t):
             return [("ui", {"type": "panel", "action": "close"})]
         if re.fullmatch(r"(?:go )?back", t):

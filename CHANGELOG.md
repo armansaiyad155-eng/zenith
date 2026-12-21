@@ -1,5 +1,23 @@
 # Zenith — features and changes
 
+## Round 15 (21 Dec) — smoothness, batch A
+
+1. **Several sites at once**: Gmail no longer closes when you open WhatsApp. Up to 3 sites sit side by side (newest on the right), "open gmail" again brings the open one forward, "close gmail" closes just that one, and the site under your hand is the one Zenith reads and acts on. The oldest makes room for a 4th and reopens instantly later.
+2. **Works in the background**: commands no longer wait for Zenith's window to come to the front (macOS was freezing its page). No App Nap, no hidden-page throttling.
+3. **Onboarding**: on first launch, Zenith asks your name (required), how long its answers should be, which voice it should use (with previews), and lets you sign in to Google, WhatsApp, Spotify, X, GitHub, Discord and ChatGPT inside Zenith (optional, with ✓ once signed in), then a quick tour. "Zenith, run setup again" brings it back.
+4. **A pending question no longer swallows commands**: with the playlist picker open, "next song" or "open gmail" now just happen (the picker closes).
+5. **"Play some music" plays your last playlist** without asking. "Switch playlist" / "show my playlists" opens the picker.
+6. **Zenith knows what's on screen**: every request carries the open sites, the song playing, timers, agent windows and to-dos, so "what's playing?" or "is my timer done?" is answered instantly and correctly.
+7. **Feedback for silent commands**: volume ("🔉 40%"), pause, next, close, scroll show a small confirmation pill with a soft tick.
+8. **Your preferences stick**: "I prefer short answers" applies from the very next reply. Answer length (short / balanced / detailed) is enforced: past the limit, the rest goes on a "Full answer" card instead of being read out.
+9. **Cleaner memory**: no more file paths or downloads saved as facts about you (old junk removed). "What do you know about me" shows an instant memory card; tap ✕ on any fact to forget it.
+10. **Agent windows wait their turn**: a finished window speaks one short line only once Zenith is quiet, never over your conversation.
+11. The welcome pill shows the Zenith icon instead of the old "C".
+12. **One-step searches**: "open YouTube and search lofi beats" (also Google, Amazon, Reddit, X) goes straight to the results.
+13. **Echo guard**: Zenith ignores its own voice (including when it says its own name), waits for the room to go quiet after speaking, and you can cut in mid-answer by saying "Zenith" clearly.
+14. **Timers survive restarts**, play a chime and show a Mac notification (seen even when Zenith is hidden). A timer that came due while Zenith was off is announced at launch.
+15. **Dark-room check**: if the camera is too dark to see, Zenith says so straight away instead of guessing.
+
 ## Round 14 (19 Dec) — reliability
 
 - "Zenith" no longer goes deaf: the wake word stayed ignored while Claude was answering a request you'd started by palm, space or a bare "Zenith", and after every command it waited for Claude to fully finish. Now the mic is free again the moment you stop talking.
