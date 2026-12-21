@@ -1184,7 +1184,7 @@ const OB_SITES = [
   { id: 'chatgpt', name: 'ChatGPT', sub: '', icon: 'chatgpt', url: 'https://chatgpt.com/auth/login' },
 ];
 const OB_VOICES = [
-  { id: 'bm_george', name: 'George', sub: 'British · calm' }, { id: 'af_heart', name: 'Heart', sub: 'American · warm' },
+  { id: 'af_heart', name: 'Heart', sub: 'American · most natural' }, { id: 'bm_george', name: 'George', sub: 'British · calm' },
   { id: 'am_michael', name: 'Michael', sub: 'American · steady' }, { id: 'bf_emma', name: 'Emma', sub: 'British · bright' },
 ];
 const OB_LEN = [
@@ -1216,7 +1216,7 @@ function renderOnboarding() {
   } else if (ob.step === 1) {
     body = `<h1>How long should my answers be?</h1><p>You can change this any time. Just say “Zenith, keep it short”.</p>${obChoice(OB_LEN, s.answer_length || 'short', 'len')}`;
   } else if (ob.step === 2) {
-    body = `<h1>Pick my voice</h1><p>Tap ▶ to hear it.</p>${obChoice(OB_VOICES, s.voice || 'bm_george', 'voices')}`;
+    body = `<h1>Pick my voice</h1><p>Tap ▶ to hear it.</p>${obChoice(OB_VOICES, s.voice || 'af_heart', 'voices')}`;
   } else if (ob.step === 3) {
     body = `<h1>Sign in to your sites <span class="ob-opt">optional</span></h1><p>Sites open inside Zenith. Sign in once and I can read your email, play your music and more. You stay signed in.</p>
       <div class="ob-sites">${OB_SITES.map((x) => { const ok = ob.signins[x.id];
@@ -1257,7 +1257,7 @@ async function obNext() {
   const s = ob.s;
   if (ob.step === 0) { s.name = (s.name || '').trim(); if (!s.name) { $('obName')?.classList.add('shake'); setTimeout(() => $('obName')?.classList.remove('shake'), 500); return; } await postSettings({ name: s.name }); }
   if (ob.step === 1) await postSettings({ answer_length: s.answer_length || 'short' });
-  if (ob.step === 2) await postSettings({ voice: s.voice || 'bm_george' });
+  if (ob.step === 2) await postSettings({ voice: s.voice || 'af_heart' });
   if (ob.step === 4) {
     await postSettings({ onboarded: true });
     $('onboard').classList.remove('show');

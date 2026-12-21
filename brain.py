@@ -20,7 +20,7 @@ DATA = os.path.expanduser("~/Library/Application Support/Zenith")
 TODOS = os.path.join(DATA, "todos.json")
 SETTINGS = os.path.join(DATA, "settings.json")
 
-DEFAULT_SETTINGS = {"model": "claude-haiku-5-5", "voice": "bm_george", "speed": 1.08, "name": "",
+DEFAULT_SETTINGS = {"model": "claude-haiku-5-5", "voice": "af_heart", "speed": 1.08, "name": "",
                     "gestures": True, "wake_word": True, "draw_windows": True, "perm_prompted": {}, "spotify_last": None,
                     "answer_length": "short", "onboarded": False, "sites_signed_in": []}
 

@@ -26,6 +26,8 @@
 - Listening: commands use the always-open mic with a 0.6 s rewind, so your first words are never clipped. Audio streams to the recognizer block by block. Zenith waits through mid-sentence pauses ("what's the capital of... France") and finishes about 1 s after a complete thought. Quiet speech counts once the recognizer hears words.
 - Brain: Claude Haiku 5.5 with extended thinking off and low effort. Answers arrive in about 1.5 s (Sonnet took 5–11 s), and the voice starts on the first short phrase, about 2 s after you stop talking.
 
+- Voice: Heart (af_heart), Kokoro's most natural-sounding voice, is now the default and comes first in onboarding.
+
 ## Round 14 (19 Dec) — reliability
 
 - "Zenith" no longer goes deaf: the wake word stayed ignored while Claude was answering a request you'd started by palm, space or a bare "Zenith", and after every command it waited for Claude to fully finish. Now the mic is free again the moment you stop talking.
