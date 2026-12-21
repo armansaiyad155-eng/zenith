@@ -18,7 +18,8 @@ TEXT_JS = """(() => {
 })()"""
 
 
-async def read(url, settle=3.0, timeout=25.0):
+async def read(url, settle=3.0, timeout=25.0, raw=False):
+    """raw=True: return {"raw": the document's markup} (for feeds and XML), not its visible text."""
     loop = asyncio.get_running_loop()
     box = {}
     made = loop.create_future()
@@ -62,6 +63,15 @@ async def read(url, settle=3.0, timeout=25.0):
             if not box["v"].isLoading():
                 break
         await asyncio.sleep(settle)
+        if raw:
+            try:
+                x = await asyncio.wait_for(js("JSON.stringify({url: location.href, raw: new XMLSerializer().serializeToString(document)})"), 5)
+            except Exception as e:
+                return {"error": str(e)}
+            try:
+                return json.loads(x)
+            except Exception:
+                return {"raw": x}
         best = {}
         for _ in range(4):  # pages like X keep loading content: take the fullest read within a few seconds
             try:

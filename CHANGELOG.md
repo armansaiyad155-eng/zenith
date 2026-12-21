@@ -1,5 +1,44 @@
 # Zenith — features and changes
 
+## Round 16 (21 Dec) — batches B and C
+
+**Speed**
+1. **Instant on your Mac, no Claude round trip (1–8 ms)**:
+   - Maths: "what's 23 times 47", "15 percent of 240", "square root of 144", "2 to the power of 10".
+   - Timers and reminders: "set a pasta timer for 10 minutes", "remind me in 20 minutes to call mom", "remind me at 5 pm to…", "how much time is left", "cancel the pasta timer".
+   - To-dos: "add buy milk to my list", "remind me to email Sara", "mark buy milk done", "what's on my list".
+2. **Auto model**: Haiku answers quick things in about a second. Harder requests go to Sonnet: step-by-step explanations, writing, code, planning, comparisons, clicking around apps. Agent windows use Sonnet.
+3. **A short line while you wait**: when a slow tool starts, Zenith says a short line first: "Checking the weather.", "Let me look that up.", "Checking your inbox.". You can switch this off in settings.
+4. **Morning brief, ready before you ask**: weather and calendar refresh every 20 minutes. "Brief me" or "good morning" gives the date, the weather, today's events and your list straight away.
+
+**Features**
+5. **Follow-up without the name**: after an answer you have 8 seconds to keep talking ("and what about France?"). A thin cyan bar under the waveform counts down. "Thanks" and "okay" are ignored, and so is Zenith's own voice. You can switch it off in settings.
+6. **Undo**: "undo" or "take that back" reverses the last thing Zenith did:
+   - a to-do added, ticked or removed
+   - a timer set or cancelled
+   - a volume change
+   - a closed site
+   - a setting changed
+   - a note or memory saved
+7. **Routines**: say a phrase or set a time, and Zenith runs the steps in order. A step is anything you'd say to Zenith; "say …" speaks and "wait 5" pauses. Three come built in:
+   - "good morning" gives the brief.
+   - "focus mode" closes everything and starts a 25-minute timer.
+   - "good night" pauses the music and reads your list.
+8. **Settings panel**: say "Zenith, open settings" or press ⌘, for these sections:
+   - General: name, answer length, wait lines, status dots.
+   - Voice: 8 voices with previews, and speed.
+   - Brain: the model selector.
+   - Listening: wake word, follow-up, gestures, two-hand windows.
+   - Calendar.
+   - Routines: create, edit, set a time and days, run or delete.
+9. **Model selector**: choose between Auto, Haiku, Sonnet and Opus, shown as glowing orbs. You can also say "switch to Sonnet", "use Opus", "fast mode" or "auto mode". "Which model are you using?" tells you which one is active and which one answered last.
+10. **Google Calendar**: paste your calendar's secret iCal address into settings. Then "what's on my calendar", "what do I have tomorrow" and the brief all read it. Repeating events are handled.
+11. **Email summary**: "summarise my email" reads your Gmail unread list. It is read-only and uses your sign-in inside Zenith.
+12. **Status dots** (top left): mic, speech recognition, wake word, Claude and camera, plus the current model. Click them to open settings.
+13. **Spoken errors**: when something fails, Zenith says why in plain words, for example "I've lost my sign-in to Claude. Run claude auth login." A brief overload or dropped connection is retried once without you noticing.
+14. **Agent windows by voice**: "in the background, …" and "an agent to …" start an agent window, as well as "in a new window, …".
+15. **Tour**: "give me a tour" or "what can you do" shows a card with the main features. Onboarding's last step now covers follow-ups and undo.
+
 ## Round 15 (21 Dec) — smoothness, batch A
 
 1. **Several sites at once**: Gmail no longer closes when you open WhatsApp. Up to 3 sites sit side by side (newest on the right), "open gmail" again brings the open one forward, "close gmail" closes just that one, and the site under your hand is the one Zenith reads and acts on. The oldest makes room for a 4th and reopens instantly later.

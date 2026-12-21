@@ -22,7 +22,9 @@ SETTINGS = os.path.join(DATA, "settings.json")
 
 DEFAULT_SETTINGS = {"model": "claude-haiku-5-5", "voice": "af_heart", "speed": 1.08, "name": "",
                     "gestures": True, "wake_word": True, "draw_windows": True, "perm_prompted": {}, "spotify_last": None,
-                    "answer_length": "short", "onboarded": False, "sites_signed_in": []}
+                    "answer_length": "short", "onboarded": False, "sites_signed_in": [],
+                    "model_mode": "auto", "smart_model": "claude-sonnet-5-5", "deep_model": "claude-opus-5-5",
+                    "follow_up": True, "fillers": True, "calendar_ics": "", "brief_auto": True, "status_dots": True}
 
 # how long spoken answers may be: (rule for Claude, most sentences spoken before the rest goes on a card)
 ANSWER_LENGTH = {
@@ -213,7 +215,10 @@ instant. Use panel_act 'list' if unsure what's on the page. Fall back to screens
 - Clipboard: clipboard_read for "what I copied", clipboard_write to hand text back. Notes: note_add/list/remove.
 - "Brief me" / "good morning": call weather, todo_list, list_timers and note_list together, then give a warm \
 3-4 sentence spoken briefing (date, weather, what's on the list, anything notable). Keep it tight.
-- Timers/reminders: set_timer. Weather: weather (shows a card).
+- Timers/reminders: set_timer. Weather: weather (shows a card). Calendar: calendar (today/tomorrow/a date).
+- Email: "check / summarise my email", "anything important in my inbox": call email_inbox, then speak a 2-3 \
+sentence summary (how many unread, who wrote, what matters most) and put the list on a card with show_card. \
+Never send, delete or archive mail; to reply, open Gmail in the panel and stop for {name}'s go-ahead.
 - Memory: you remember the user across days. Quietly call remember (no need to announce it) whenever they share \
 something worth knowing next time (a friend's name, a preference, a goal, a plan, a date). Use what you remember \
 naturally, without reciting it. "What do you remember about me": show the facts with show_card and speak one line. \
@@ -228,6 +233,14 @@ LATEST screenshot. Zenith's own window shrinks into a small orb in the top-right
 - Before anything irreversible (sending a message or email, buying, deleting, posting), stop and ask {name} \
 to confirm out loud. Never type passwords or payment details.
 Today is {today}."""
+
+
+# a short line spoken the moment a slow tool starts, so a wait never feels dead (#18)
+FILLERS = {"weather": "Checking the weather.", "WebSearch": "Let me look that up.", "WebFetch": "Reading that now.",
+           "screenshot": "Taking a look.", "look": "Let me see.", "watch": "Watching.", "email_inbox": "Checking your inbox.",
+           "calendar": "Checking your calendar.", "panel_read": "Reading the page.", "recall": "Let me remember.",
+           "open_app": "", "show_web": "", "set_timer": "", "todo_add": "", "remember": "", "show_card": "",
+           "show_visual": "Let me draw that.", "clipboard_read": "Reading what you copied."}
 
 
 def is_skip(t):
@@ -253,6 +266,10 @@ class Brain:
         self.on_mini = None  # fn(bool) set by app: shrink/restore the window
         self.on_cam = None   # async fn(anno: bool) -> {"data","w","h"} | {"error"}: a camera frame (set by app)
         self.on_live = None  # async fn(on: bool, goal: str): live camera mode (set by app)
+        self.on_undo = None  # fn(label, async undo fn): remember how to take the last action back (set by app)
+        self.cur_model = None
+        self.last_error = ""
+        self.turn_model = ""
         import overlay as overlay_mod
         self.overlay = overlay_mod.Overlay()
 
@@ -281,6 +298,17 @@ class Brain:
         self.timers[tid] = (asyncio.create_task(fire()), label, due)
         self.save_timers()
         return tid
+
+    def cancel_timer_id(self, tid):
+        t = self.timers.pop(tid, None)
+        if t:
+            t[0].cancel()
+            self.save_timers()
+        return bool(t)
+
+    def undoable(self, label, fn):
+        if self.on_undo:
+            self.on_undo(label, fn)
 
     def save_timers(self):
         save_json(TIMERS, [{"label": l, "due": due} for _, l, due in self.timers.values()])
@@ -509,8 +537,13 @@ class Brain:
         async def set_timer(args):
             secs = max(1.0, float(args["seconds"]))
             label = args.get("label") or "Timer"
-            brain.add_timer(time.time() + secs, label)
+            tid = brain.add_timer(time.time() + secs, label)
             await emit({"type": "timers", "items": brain.timer_list()})
+
+            async def undo():
+                brain.cancel_timer_id(tid)
+                await emit({"type": "timers", "items": brain.timer_list()})
+            brain.undoable(f"cancelled the {label.lower()} timer", undo)
             return ok(f"timer set for {secs:.0f}s ({label})")
 
         @tool("list_timers", "List running timers and reminders.", {})
@@ -568,6 +601,10 @@ class Brain:
             if fact and fact not in mem:
                 mem.append(fact)
                 save_memory(mem)
+
+                async def undo():
+                    save_memory([x for x in load_memory() if x != fact])
+                brain.undoable("forgot that", undo)
             return ok(f"remembered ({len(mem)} facts)")
 
         @tool("recall", "Search everything you and the user said in past conversations (older than what's in your "
@@ -611,6 +648,13 @@ class Brain:
             notes.append({"text": args["text"].strip(), "at": time.strftime("%d %b %H:%M")})
             save_json(NOTES, notes)
             await emit_notes(notes)
+            added = notes[-1]
+
+            async def undo():
+                left = [n for n in load_json(NOTES, []) if n != added]
+                save_json(NOTES, left)
+                await emit_notes(left)
+            brain.undoable("removed that note", undo)
             return ok(f"saved ({len(notes)} notes)")
 
         @tool("note_list", "Show and return the user's notes.", {})
@@ -785,6 +829,55 @@ class Brain:
             await emit({"type": "notify", "title": args["title"], "text": args["text"]})
             return ok("shown")
 
+        @tool("calendar", "The user's calendar events for a day (from their Google Calendar). day: 'today', "
+              "'tomorrow' or YYYY-MM-DD. Shows a card.", {"day": str})
+        async def calendar(args):
+            import datetime as dt
+            import extras
+            d = (args.get("day") or "today").strip().lower()
+            try:
+                off = 0 if d in ("", "today") else 1 if d == "tomorrow" else \
+                    (dt.date.fromisoformat(d) - dt.date.today()).days
+            except ValueError:
+                return ok("day must be today, tomorrow or YYYY-MM-DD")
+            evs, err = await extras.calendar_day(off)
+            if err == "none":
+                return ok("No calendar connected. Tell the user: open settings, Calendar, and paste the secret iCal "
+                          "address from Google Calendar's settings.")
+            if err:
+                return ok(err)
+            body = "\n".join(f"- **{'All day' if e['all_day'] else extras.say_clock(e['start'])}** {e['title']}" for e in evs) or "Nothing scheduled."
+            await emit({"type": "card", "title": "📅 " + (d.title() if off in (0, 1) else d), "body": body})
+            return ok(json.dumps([{"title": e["title"], "start": e["start"].strftime("%H:%M"), "all_day": e["all_day"]}
+                                  for e in evs]) if evs else "Nothing on the calendar.")
+
+        @tool("email_inbox", "Read the user's Gmail inbox (unread messages: sender, subject, snippet). Read-only. "
+              "Then summarise it out loud briefly.", {})
+        async def email_inbox(args):
+            import webread
+            import xml.etree.ElementTree as ET
+            r = await webread.read("https://mail.google.com/mail/feed/atom", settle=0.3, timeout=12, raw=True)
+            xml = r.get("raw") or ""
+            if "accounts.google.com" in (r.get("url") or "") or "ServiceLogin" in xml[:3000]:
+                return ok("Not signed in to Gmail in Zenith. Tell the user to say 'open Gmail' and sign in once.")
+            if "<feed" in xml:
+                ns = {"a": "http://purl.org/atom/ns#"}
+                try:
+                    root = ET.fromstring(xml[xml.index("<feed"):].replace(' xmlns="http://purl.org/atom/ns#"', ""))
+                    count = root.findtext("fullcount") or "0"
+                    rows = []
+                    for e in root.findall("entry")[:15]:
+                        rows.append({"from": e.findtext("author/name") or "", "subject": e.findtext("title") or "",
+                                     "snippet": (e.findtext("summary") or "")[:160], "at": e.findtext("issued") or ""})
+                    return ok(json.dumps({"unread": count, "messages": rows}))
+                except Exception as ex:
+                    print("atom parse", ex, flush=True)
+            page = await webread.read("https://mail.google.com/mail/u/0/#inbox", settle=2.5)
+            text = page.get("text") or ""
+            if not text or "accounts.google.com" in (page.get("url") or ""):
+                return ok("Not signed in to Gmail. Tell the user to say 'open Gmail' and sign in once.")
+            return ok("Inbox page text:\n" + text[:7000])
+
         @tool("todo_list", "List today's to-dos.", {})
         async def todo_list(args):
             return ok(json.dumps(load_todos()))
@@ -792,9 +885,15 @@ class Brain:
         @tool("todo_add", "Add a to-do.", {"text": str})
         async def todo_add(args):
             t = load_todos()
-            t.append({"id": uuid.uuid4().hex[:6], "text": args["text"], "done": False, "at": time.time()})
+            tid = uuid.uuid4().hex[:6]
+            t.append({"id": tid, "text": args["text"], "done": False, "at": time.time()})
             save_todos(t)
             await emit({"type": "todos"})
+
+            async def undo():
+                save_todos([i for i in load_todos() if i["id"] != tid])
+                await emit({"type": "todos"})
+            brain.undoable(f"took {args['text']} off your list", undo)
             return ok("added")
 
         @tool("todo_done", "Mark a to-do done (or not) by id.", {"id": str, "done": bool})
@@ -814,10 +913,11 @@ class Brain:
             return ok("removed")
 
         return [recall, look, watch, annotate, clear_annotations, live_view, screenshot, click, move_mouse, drag, scroll, type_text, key, wait, open_app, open_url,
-                show_web, panel_read, panel_act, panel_control, set_timer, list_timers, cancel_timer, weather, remember, forget, whats_new, clipboard_read, clipboard_write, note_add, note_list, note_remove, set_zenith_setting, applescript, show_card, show_visual, guide_step, clear_visuals, notify, todo_list, todo_add, todo_done, todo_remove]
+                show_web, panel_read, panel_act, panel_control, calendar, email_inbox, set_timer, list_timers, cancel_timer, weather, remember, forget, whats_new, clipboard_read, clipboard_write, note_add, note_list, note_remove, set_zenith_setting, applescript, show_card, show_visual, guide_step, clear_visuals, notify, todo_list, todo_add, todo_done, todo_remove]
 
     async def _connect(self):
         s = settings()
+        self.cur_model = s["model"]
         tools = self._tools()
         server = create_sdk_mcp_server(name="zenith", version="1.0.0", tools=tools)
         opts = ClaudeAgentOptions(
@@ -840,8 +940,17 @@ class Brain:
         self.client = ClaudeSDKClient(options=opts)
         await self.client.connect()
 
-    async def ask(self, text, images=None):
-        """Run one request. Emits 'say' events with text to speak, then 'done'. images: base64 JPEGs sent along."""
+    async def ask(self, text, images=None, retry=False):
+        """Run one request. Emits 'say' events with text to speak, then 'done'. images: base64 JPEGs sent along.
+        A brief, transient failure (overloaded, dropped connection) before anything was said is retried once."""
+        self.retry_text = None
+        await self._ask(text, images, retry)
+        if self.retry_text and not self.interrupted:
+            await asyncio.sleep(0.8)
+            await self._ask(self.retry_text, images, True)
+
+    async def _ask(self, text, images=None, retry=False):
+        import extras
         async with self.lock:
             try:
                 if self.client is None:
@@ -849,6 +958,16 @@ class Brain:
                     await self._connect()
                 self.interrupted = False
                 await self.emit({"type": "status", "text": "THINKING"})
+                want = extras.model_for(text)  # Haiku for quick things, Sonnet when it's harder (auto mode)
+                if want != self.cur_model:
+                    try:
+                        await self.client.set_model(want)
+                        self.cur_model = want
+                    except Exception as e:
+                        print("set_model failed:", repr(e), flush=True)
+                self.turn_model = self.cur_model or ""
+                print(f"model {self.turn_model} for {text[-80:]!r}", flush=True)
+                await self.emit({"type": "model_used", "model": self.turn_model})
                 prompt = f"[{time.strftime('%A %H:%M')}]{await self.context()} {text}"
                 if images:
                     content = [{"type": "text", "text": prompt}] + [
@@ -861,7 +980,7 @@ class Brain:
                     await self.client.query(one())
                 else:
                     await self.client.query(prompt)
-                buf, streamed = "", False
+                buf, streamed, filled = "", False, False
                 said = []  # what Zenith answered, for its conversation memory
                 limit = 99 if text.startswith("[LIVE") else ANSWER_LENGTH.get(
                     settings().get("answer_length"), ANSWER_LENGTH["short"])[1]
@@ -885,6 +1004,12 @@ class Brain:
                     if isinstance(msg, StreamEvent) and msg.parent_tool_use_id is None:
                         ev = msg.event or {}
                         et = ev.get("type")
+                        if et == "content_block_start" and (ev.get("content_block") or {}).get("type") in ("tool_use", "server_tool_use") \
+                                and not said and not filled and not text.startswith("[LIVE") and settings().get("fillers", True):
+                            filled = True  # something slow is coming (a tool): say a short line so it never feels dead
+                            line = FILLERS.get((ev["content_block"].get("name") or "").split("__")[-1], "")
+                            if line:
+                                await self.emit({"type": "speak", "text": line})
                         if et == "content_block_delta" and (ev.get("delta") or {}).get("type") == "text_delta":
                             if self.interrupted:
                                 continue
@@ -926,11 +1051,21 @@ class Brain:
                             detail = msg.result or getattr(msg, "subtype", "") or "Claude error"
                             print("claude result error:", getattr(msg, "subtype", ""), msg.result, flush=True)
                             if "interrupt" not in str(detail).lower():
-                                await self.emit({"type": "error", "text": str(detail)})
+                                if not retry and not said and extras.is_transient(str(detail)):
+                                    self.retry_text = text
+                                else:
+                                    self.last_error = str(detail)
+                                    await self.emit({"type": "error", "text": str(detail)})
+                        else:
+                            self.last_error = ""
             except Exception as e:  # keep the app alive; reset the session
                 print("brain exception:", repr(e), flush=True)
                 if not self.interrupted:
-                    await self.emit({"type": "error", "text": f"{type(e).__name__}: {e}"})
+                    if not retry and extras.is_transient(f"{type(e).__name__}: {e}") and not locals().get("said"):
+                        self.retry_text = text
+                    else:
+                        self.last_error = f"{type(e).__name__}: {e}"
+                        await self.emit({"type": "error", "text": self.last_error})
                 await self.reset()
             finally:
                 if self.mini and self.on_mini:
@@ -974,6 +1109,7 @@ class Brain:
 
     async def reset(self):
         c, self.client = self.client, None
+        self.cur_model = None
         if c is not None:
             try:
                 await c.disconnect()

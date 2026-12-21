@@ -156,7 +156,9 @@ class AgentWindow:
         server = create_sdk_mcp_server(name="win", version="1.0.0", tools=tools)
         opts = ClaudeAgentOptions(
             system_prompt=PROMPT.format(name=s["name"] or "the user", today=time.strftime("%A %d %B %Y")) + brain_mod.memory_prompt(),
-            model=s["model"],
+            # agent windows do longer, multi-step work: Sonnet in auto mode, else the model you picked
+            model=s.get("smart_model") or s["model"] if s.get("model_mode", "auto") in ("auto", "smart") else
+            s.get("deep_model") if s.get("model_mode") == "deep" else s["model"],
             mcp_servers={"win": server},
             allowed_tools=[f"mcp__win__{t.name}" for t in tools] + ["WebSearch", "WebFetch"],
             disallowed_tools=["Bash", "Write", "Edit", "NotebookEdit", "Task", "Agent", "Read", "Glob", "Grep"],

@@ -660,10 +660,17 @@ function connect() {
       case 'todos': if (!document.getElementById('today')) toggleToday(); else renderToday(); break;
       case 'launch': notify('Opening', m.name); break;
       case 'mini': document.body.classList.toggle('mini', m.on); break;
-      case 'error': caption(`<span class="you">${esc(m.text)}</span>`); notify('Zenith hit a snag', m.text.slice(0, 120)); break;
+      case 'error': caption(`<span class="you">${esc(m.friendly || m.text)}</span>`); notify('Zenith hit a snag', (m.friendly || m.text).slice(0, 140)); break;
       case 'done': claudeBusy = false; settle(); break;
-      case 'settings': applyToggles(m.settings); break;
-      case 'wake': setStatus('LISTENING'); break;
+      case 'settings': applyToggles(m.settings); if (st && !st.dirty) { st.s = m.settings; } break;
+      case 'wake': setStatus('LISTENING'); setFollow(false); break;
+      case 'follow': setFollow(m.on, m.secs); break;
+      case 'health': setHealth(m); break;
+      case 'model_used': lastModel = m.model; break;
+      case 'settings_open': openSettings(m.tab); break;
+      case 'health_toggle': $('health').classList.toggle('hide'); break;
+      case 'reopen': reopenLast(); break;
+      case 'tour': showTour(); break;
     }
   };
   ws.onclose = () => setTimeout(connect, 1000);
@@ -764,8 +771,11 @@ function setWide(on, w = web) {
   setActiveWeb(w);
   layoutWebs();
 }
+const CLOSED = [];  // recently closed sites, for "undo"
+function reopenLast() { const c = CLOSED.pop(); if (c) openWeb(c.url, c.title); }
 function closeWeb(w = web) {
   if (!w) return;
+  if (w.url) { CLOSED.push({ url: w.url, title: w.title }); CLOSED.splice(0, CLOSED.length - 6); }
   webs = webs.filter((x) => x !== w);
   const left = webs.length > 0;
   wsSend({ type: 'panel_close', wid: w.id, left });
@@ -818,7 +828,7 @@ $('wave').onclick = $('status').onclick = () => (state === 'LISTENING' ? finishL
 // ---------------- keyboard ----------------
 let spaceDown = false;
 addEventListener('keydown', (e) => {
-  if (ob || (document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement !== $('askIn'))) return;
+  if (ob || st || (document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) && document.activeElement !== $('askIn'))) return;
   if (document.activeElement === $('askIn')) { if (e.key === 'Escape') { $('ask').classList.remove('show'); $('askIn').blur(); } return; }
   if (e.code === 'Space' && !spaceDown) { spaceDown = true; listen(true); e.preventDefault(); }
   else if (e.key === 'Escape') { if (state !== 'READY') stopAll(); else if (web) closeWeb(); else closeAll(); }
@@ -1160,7 +1170,7 @@ async function saveSetting(k, v) {
 $('tgGest').onclick = () => saveSetting('gestures', !$('tgGest').classList.contains('on'));
 $('tgWake').onclick = () => saveSetting('wake_word', !$('tgWake').classList.contains('on'));
 $('tgDraw').onclick = () => saveSetting('draw_windows', !$('tgDraw').classList.contains('on'));
-addEventListener('keydown', (e) => { if (!ob && document.activeElement?.tagName !== 'INPUT' && (e.key === 'g' || e.key === 'G')) $('tgGest').click(); });
+addEventListener('keydown', (e) => { if (!ob && !st && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) && (e.key === 'g' || e.key === 'G')) $('tgGest').click(); });
 
 // ---------------- boot ----------------
 setStatus('READY');
@@ -1169,6 +1179,7 @@ initCamera();
 setTimeout(async () => {
   const s = await (await fetch('/api/settings')).json();
   applyToggles(s);
+  if (s.status_dots === false) $('health')?.classList.add('hide');
   if (!s.onboarded || !(s.name || '').trim()) { startOnboarding(); return; }  // first launch: set Zenith up
   notify('Zenith', `Good to see you, ${s.name}. Say “Zenith”, hold up your palm, or press space to talk.`);
 }, 900);
@@ -1231,6 +1242,7 @@ function renderOnboarding() {
     body = `<h1>You're all set${s.name ? ', ' + esc(s.name) : ''}.</h1><div class="ob-tour">
       <div><b>🎙 Say “Zenith…”</b><span>anywhere in a sentence: “play some music, Zenith”.</span></div>
       <div><b>✋ Hold up your palm</b><span>or press space to talk. Make a fist to stop me.</span></div>
+      <div><b>💬 Just keep talking</b><span>for a few seconds after I answer: no name needed. Say “undo” to take something back.</span></div>
       <div><b>☝️ Point and pinch</b><span>to click; pinch and drag to scroll or move cards.</span></div>
       <div><b>⚙️ “Zenith, open settings”</b><span>anytime. “Run setup again” brings this back.</span></div></div>`;
     next = 'Start using Zenith';
@@ -1289,3 +1301,170 @@ function obSignIn(site) {
     renderOnboarding();
   };
 }
+
+
+// ---------------- follow-up cue (#23): after an answer, just keep talking for a few seconds ----------------
+let followT;
+function setFollow(on, secs = 8) {
+  const b = $('followBar');
+  document.body.classList.toggle('follow', !!on);
+  clearTimeout(followT);
+  if (on) { b.style.transition = 'none'; b.style.transform = 'scaleX(1)'; void b.offsetWidth; b.style.transition = `transform ${secs}s linear`; b.style.transform = 'scaleX(0)';
+    followT = setTimeout(() => document.body.classList.remove('follow'), secs * 1000 + 300); }
+}
+
+// ---------------- status dots (#24) ----------------
+let lastModel = '', camOk = false;
+function setHealth(h) {
+  const el = $('health');
+  if (!el) return;
+  camOk = !!(document.getElementById('cam')?.srcObject?.active);
+  const dot = (id, cls, tip) => { const d = el.querySelector(`[data-k="${id}"]`); d.className = 'hd ' + cls; d.title = tip; };
+  dot('mic', h.mic ? 'ok' : 'bad', h.mic ? 'Microphone on' : 'Microphone off');
+  dot('stt', h.stt ? 'ok' : 'warn', h.stt ? 'Apple speech recognition ready' : 'Using Whisper (Apple speech not ready)');
+  dot('wake', h.wake ? 'ok' : 'off', h.wake ? 'Listening for “Zenith”' : 'Wake word off');
+  dot('claude', h.claude === 'ok' ? 'ok' : h.claude === 'error' ? 'bad' : 'warn', h.claude === 'error' ? 'Claude: ' + h.claude_err : h.claude === 'ok' ? 'Claude connected' : 'Claude connecting');
+  dot('cam', camOk ? 'ok' : 'off', camOk ? 'Camera on' : 'Camera off');
+  el.querySelector('.hm').textContent = h.model + (h.model === 'Auto' && h.turn_model ? ' · ' + h.turn_model.split('-')[0].replace(/^./, (c) => c.toUpperCase()) : '');
+}
+(function makeHealth() {
+  const el = document.createElement('div');
+  el.id = 'health'; el.className = 'glass dark'; el.dataset.hit = 'btn';
+  el.innerHTML = ['mic', 'stt', 'wake', 'claude', 'cam'].map((k) => `<span class="hd off" data-k="${k}"><i></i>${{ mic: 'Mic', stt: 'Speech', wake: 'Wake', claude: 'Claude', cam: 'Cam' }[k]}</span>`).join('') + '<span class="hm">…</span>';
+  el.onclick = () => openSettings('');
+  document.body.appendChild(el);
+  const f = document.createElement('div'); f.id = 'followWrap'; f.innerHTML = '<span>Go on, I’m listening</span><div id="followBar"></div>';
+  $('bottom').appendChild(f);
+})();
+
+// ---------------- tour (#27) ----------------
+function showTour() {
+  const items = [
+    ['🎙 Say “Zenith…”', 'anywhere in a sentence: “play some music, Zenith”.'],
+    ['💬 Keep talking', 'after I answer you have a few seconds to follow up, no name needed.'],
+    ['⚡ Instant', 'timers, to-dos, maths, volume and music happen on your Mac in milliseconds.'],
+    ['☀️ “Brief me”', 'weather, calendar and your list, ready before you ask.'],
+    ['↶ “Undo”', 'takes back what I just did: a closed site, a to-do, a timer, the volume.'],
+    ['🧠 Models', '“switch to Sonnet”, “use Opus”, or Auto: Haiku for quick, Sonnet for hard.'],
+    ['⚙️ “Open settings”', 'voice, models, listening, calendar and your routines.'],
+    ['🤏🤏 New window', 'pinch with both hands and pull apart, or say “in a new window, …”.'],
+  ];
+  showCard('A quick tour', items.map(([a, b]) => `- **${a}** ${b}`).join('\n'), 'tour');
+}
+
+// ---------------- settings panel ("Zenith, open settings") with model selector and routines ----------------
+const ST_TABS = [['general', 'General'], ['voice', 'Voice'], ['brain', 'Brain'], ['listening', 'Listening'], ['calendar', 'Calendar'], ['routines', 'Routines']];
+const ST_MODELS = [
+  { id: 'auto', name: 'Auto', tag: 'Recommended', sub: 'Haiku for quick things, Sonnet when it gets harder. Fast and sharp.' },
+  { id: 'fast', name: 'Haiku', tag: 'Fastest', sub: 'Answers in about a second. Everyday questions and commands.' },
+  { id: 'smart', name: 'Sonnet', tag: 'Balanced', sub: 'Sharper reasoning, writing and computer use. A little slower.' },
+  { id: 'deep', name: 'Opus', tag: 'Deepest', sub: 'For hard problems. Noticeably slower; uses more of your limit.' },
+];
+const ST_VOICES = [
+  { id: 'af_heart', name: 'Heart', sub: 'American · most natural' }, { id: 'af_bella', name: 'Bella', sub: 'American · warm' },
+  { id: 'af_nicole', name: 'Nicole', sub: 'American · soft' }, { id: 'am_michael', name: 'Michael', sub: 'American · steady' },
+  { id: 'am_fenrir', name: 'Fenrir', sub: 'American · deep' }, { id: 'bm_george', name: 'George', sub: 'British · calm' },
+  { id: 'bm_fable', name: 'Fable', sub: 'British · storyteller' }, { id: 'bf_emma', name: 'Emma', sub: 'British · bright' },
+];
+const ST_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+let st = null;  // { tab, s, routines, dirty }
+async function openSettings(tab) {
+  const [s, routines] = await Promise.all([fetch('/api/settings').then((r) => r.json()), fetch('/api/routines').then((r) => r.json())]);
+  st = { tab: ST_TABS.some((t) => t[0] === tab) ? tab : (st?.tab || 'general'), s, routines, dirty: false };
+  let el = $('settings');
+  if (!el) { el = document.createElement('div'); el.id = 'settings'; document.body.appendChild(el); }
+  el.className = 'show';
+  webs.forEach((w) => wsSend({ type: 'panel_hide', wid: w.id, on: true }));  // native site views sit above the page
+  renderSettings();
+}
+function closeSettings() {
+  const el = $('settings'); if (!el) return;
+  el.className = ''; st = null;
+  webs.forEach((w) => wsSend({ type: 'panel_hide', wid: w.id, on: false }));
+}
+async function stSave(o) { const s = await postSettings(o); applyToggles(s); if (st) { st.s = s; stFlash(); } }
+async function stSaveRoutines() { if (!st) return; const r = await (await fetch('/api/routines', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(st.routines) })).json(); if (st) { st.routines = r; stFlash(); } }
+function stFlash() { const f = $('settings')?.querySelector('.st-saved'); if (f) { f.classList.remove('on'); void f.offsetWidth; f.classList.add('on'); } }
+const stToggle = (k, label, sub, on) => `<div class="st-row"><div><b>${label}</b><span>${sub}</span></div><div class="st-sw${on ? ' on' : ''}" data-hit="btn" data-k="${k}"><i></i></div></div>`;
+function renderSettings() {
+  const el = $('settings'), s = st.s;
+  let body = '';
+  if (st.tab === 'general') {
+    body = `<h2>General</h2>
+      <label class="st-field"><b>Your name</b><input id="stName" value="${esc(s.name || '')}" maxlength="40" placeholder="Your name"></label>
+      <div class="st-label">Answer length</div><div class="st-seg">${[['short', 'Short'], ['balanced', 'Balanced'], ['detailed', 'Detailed']].map(([k, n]) => `<b data-hit="btn" data-len="${k}" class="${(s.answer_length || 'short') === k ? 'sel' : ''}">${n}</b>`).join('')}</div>
+      ${stToggle('fillers', 'Quick “one moment” lines', 'Say a short line when something will take a few seconds', s.fillers !== false)}
+      ${stToggle('status_dots', 'Status dots', 'Mic, speech, Claude and camera health, top left', s.status_dots !== false)}
+      <div class="st-actions"><b class="st-btn" data-hit="btn" data-act="memory">What you remember</b><b class="st-btn" data-hit="btn" data-act="tour">Show the tour</b><b class="st-btn" data-hit="btn" data-act="setup">Run setup again</b></div>`;
+  } else if (st.tab === 'voice') {
+    body = `<h2>Voice</h2><p class="st-p">All voices run on your Mac. Tap one to hear it and use it.</p>
+      <div class="st-grid">${ST_VOICES.map((v) => `<div class="st-card${(s.voice || 'af_heart') === v.id ? ' sel' : ''}" data-hit="btn" data-voice="${v.id}"><b>${v.name}</b><span>${v.sub}</span></div>`).join('')}</div>
+      <div class="st-label">Speed <em id="stSpeedV">${Number(s.speed || 1.08).toFixed(2)}×</em></div>
+      <input id="stSpeed" class="st-range" type="range" min="0.85" max="1.35" step="0.01" value="${s.speed || 1.08}">`;
+  } else if (st.tab === 'brain') {
+    const mode = s.model_mode || 'auto';
+    body = `<h2>Brain</h2><p class="st-p">Which Claude model answers you. Say “switch to Sonnet”, “use Opus” or “auto mode” any time.</p>
+      <div class="st-models">${ST_MODELS.map((m) => `<div class="st-model${mode === m.id ? ' sel' : ''}" data-hit="btn" data-mode="${m.id}">
+        <div class="st-orb ${m.id}"></div><div><b>${m.name} <em>${m.tag}</em></b><span>${m.sub}</span></div></div>`).join('')}</div>
+      <p class="st-p dim">${lastModel ? 'Last answer: ' + esc(lastModel) + '. ' : ''}Agent windows use Sonnet in Auto, since their tasks run longer.</p>`;
+  } else if (st.tab === 'listening') {
+    body = `<h2>Listening</h2>
+      ${stToggle('wake_word', 'Wake word “Zenith”', 'Always listening on your Mac; nothing leaves it until you say the name', s.wake_word !== false)}
+      ${stToggle('follow_up', 'Follow-up without the name', 'For a few seconds after I answer, just keep talking', s.follow_up !== false)}
+      ${stToggle('gestures', 'Hand gestures', 'Point, pinch, swipe, palm to talk, fist to stop', s.gestures !== false)}
+      ${stToggle('draw_windows', 'Two-hand agent windows', 'Pinch both hands and pull apart to start an agent', s.draw_windows !== false)}`;
+  } else if (st.tab === 'calendar') {
+    body = `<h2>Calendar</h2><p class="st-p">Connect Google Calendar with its private iCal address (read-only). In Google Calendar on the web: ⚙ Settings → your calendar → <b>Integrate calendar</b> → copy <b>Secret address in iCal format</b>, and paste it here.</p>
+      <label class="st-field"><b>Secret iCal address</b><input id="stIcs" value="${esc(s.calendar_ics || '')}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"></label>
+      <div class="st-actions"><b class="st-btn" data-hit="btn" data-act="ics">Save and test</b><b class="st-btn" data-hit="btn" data-act="gcal">Open Google Calendar settings</b></div><div class="st-p" id="stIcsOut"></div>
+      ${stToggle('brief_auto', 'Keep the morning brief ready', 'Fetch weather and calendar every 20 minutes so “brief me” is instant', s.brief_auto !== false)}`;
+  } else {
+    body = `<h2>Routines</h2><p class="st-p">Say a phrase (or set a time) and Zenith runs the steps in order. A step is anything you'd say to Zenith; “say …” speaks, “wait 5” pauses.</p>
+      <div class="st-routines">${st.routines.map((r, i) => `<div class="st-rt${r.enabled === false ? ' off' : ''}" data-i="${i}">
+        <div class="st-rt-head"><input class="rt-name" value="${esc(r.name)}" maxlength="40"><div class="st-sw${r.enabled !== false ? ' on' : ''}" data-hit="btn" data-rt="enabled"><i></i></div>
+        <b class="st-mini" data-hit="btn" data-rt="run">▶ Run</b><b class="st-mini del" data-hit="btn" data-rt="del">✕</b></div>
+        <label class="st-field"><b>Say</b><input class="rt-phrases" value="${esc((r.phrases || []).join(', '))}" placeholder="good morning, start my day"></label>
+        <label class="st-field"><b>Steps, one per line</b><textarea class="rt-steps" rows="${Math.max(2, (r.steps || []).length)}">${esc((r.steps || []).join('\n'))}</textarea></label>
+        <div class="st-when"><b>At</b><input class="rt-at${r.at ? '' : ' empty'}" type="time" value="${esc(r.at || '')}">${r.at ? '<b class="st-mini" data-hit="btn" data-rt="notime">clear</b>' : ''}<span class="st-days">${ST_DAYS.map((d, k) => `<i data-hit="btn" data-day="${k}" class="${(r.days || []).includes(k) ? 'on' : ''}">${d[0]}</i>`).join('')}</span><em>${r.at ? ((r.days || []).length ? '' : 'every day') : 'no set time'}</em></div>
+      </div>`).join('')}</div>
+      <div class="st-actions"><b class="st-btn" data-hit="btn" data-act="addrt">＋ New routine</b></div>`;
+  }
+  el.innerHTML = `<div class="st-card-main glass dark"><div class="st-side"><div class="st-title"><img src="/web/icons/zenith.png" alt="">Settings</div>
+    ${ST_TABS.map(([k, n]) => `<b data-hit="btn" data-tab="${k}" class="${st.tab === k ? 'sel' : ''}">${n}</b>`).join('')}<span class="st-saved">Saved ✓</span></div>
+    <div class="st-body">${body}</div><b class="st-x" data-hit="x">✕</b></div>`;
+  const q = (sel) => [...el.querySelectorAll(sel)];
+  q('[data-tab]').forEach((b) => (b.onclick = () => { st.tab = b.dataset.tab; renderSettings(); }));
+  el.querySelector('.st-x').onclick = closeSettings;
+  el.onclick = (e) => { if (e.target === el) closeSettings(); };
+  q('.st-sw[data-k]').forEach((b) => (b.onclick = async () => { const k = b.dataset.k, on = !b.classList.contains('on'); b.classList.toggle('on', on); await stSave({ [k]: on }); if (k === 'status_dots') $('health').classList.toggle('hide', !on); }));
+  q('[data-len]').forEach((b) => (b.onclick = async () => { await stSave({ answer_length: b.dataset.len }); renderSettings(); }));
+  q('[data-voice]').forEach((b) => (b.onclick = async () => { await stSave({ voice: b.dataset.voice }); wsSend({ type: 'voice_preview', voice: b.dataset.voice }); renderSettings(); }));
+  q('[data-mode]').forEach((b) => (b.onclick = async () => { await stSave({ model_mode: b.dataset.mode }); renderSettings(); }));
+  const name = $('stName'); if (name) name.onchange = () => name.value.trim() && stSave({ name: name.value.trim() });
+  const sp = $('stSpeed'); if (sp) { sp.oninput = () => ($('stSpeedV').textContent = Number(sp.value).toFixed(2) + '×'); sp.onchange = () => stSave({ speed: Number(sp.value) }); }
+  q('[data-act]').forEach((b) => (b.onclick = async () => {
+    const a = b.dataset.act;
+    if (a === 'memory') { closeSettings(); ask('what do you remember about me'); }
+    if (a === 'tour') { closeSettings(); showTour(); }
+    if (a === 'setup') { closeSettings(); startOnboarding(); }
+    if (a === 'gcal') { closeSettings(); openWeb('https://calendar.google.com/calendar/u/0/r/settings', 'Calendar', true); }
+    if (a === 'ics') { const out = $('stIcsOut'); out.textContent = 'Checking…'; await stSave({ calendar_ics: $('stIcs').value.trim() });
+      const r = await (await fetch('/api/calendar_test')).json(); out.textContent = (r.ok ? '✓ ' : '⚠ ') + r.text; }
+    if (a === 'addrt') { st.routines.push({ id: '', name: 'New routine', phrases: [], steps: [], at: '', days: [], enabled: true }); await stSaveRoutines(); renderSettings(); el.querySelector('.st-body').scrollTop = 1e6; }
+  }));
+  q('.st-rt').forEach((box) => {
+    const r = st.routines[+box.dataset.i];
+    const save = () => stSaveRoutines();
+    box.querySelector('.rt-name').onchange = (e) => { r.name = e.target.value; save(); };
+    box.querySelector('.rt-phrases').onchange = (e) => { r.phrases = e.target.value.split(',').map((x) => x.trim()).filter(Boolean); save(); };
+    box.querySelector('.rt-steps').onchange = (e) => { r.steps = e.target.value.split('\n').map((x) => x.trim()).filter(Boolean); save(); };
+    box.querySelector('.rt-at').onchange = async (e) => { r.at = e.target.value; await save(); renderSettings(); };
+    box.querySelectorAll('[data-day]').forEach((d) => (d.onclick = async () => { const k = +d.dataset.day; r.days = (r.days || []).includes(k) ? r.days.filter((x) => x !== k) : [...(r.days || []), k].sort(); await save(); renderSettings(); }));
+    const nt = box.querySelector('[data-rt="notime"]'); if (nt) nt.onclick = async () => { r.at = ''; await save(); renderSettings(); };
+    box.querySelector('[data-rt="enabled"]').onclick = async () => { r.enabled = r.enabled === false; await save(); renderSettings(); };
+    box.querySelector('[data-rt="run"]').onclick = () => { closeSettings(); wsSend({ type: 'routine_run', id: r.id }); };
+    box.querySelector('[data-rt="del"]').onclick = async () => { if (!box.classList.contains('confirm')) { box.classList.add('confirm'); box.querySelector('[data-rt="del"]').textContent = 'Delete?'; return; }
+      st.routines.splice(+box.dataset.i, 1); await save(); renderSettings(); };
+  });
+}
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && st) closeSettings(); if ((e.metaKey) && e.key === ',') { e.preventDefault(); st ? closeSettings() : openSettings(''); } });

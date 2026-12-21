@@ -5,6 +5,7 @@ import subprocess
 import time
 
 import brain as brain_mod
+import extras
 
 SITES = {"google": "https://google.com", "maps": "https://maps.google.com", "amazon": "https://amazon.in",
          "reddit": "https://reddit.com", "wikipedia": "https://wikipedia.org", "perplexity": "https://perplexity.ai"}
@@ -73,6 +74,57 @@ def match(text, panel_open):
     t = re.sub(r"\s+(?:please|for me|now)$", "", t).strip()
     if not t:
         return None
+    # ---- batch B/C instant commands: undo, settings, models, brief, calendar, timers, to-dos, maths ----
+    if re.fullmatch(r"undo(?: that| it| the last (?:thing|one|action))?|take (?:that|it) back|revert(?: that)?|put (?:it|that) back", t):
+        return [("undo",)]
+    m = re.fullmatch(r"(?:open|show|bring up|pull up|go to)(?: me)? (?:the |my |your |zenith(?:'s)? )?(settings|preferences|setting|"
+                     r"control panel|routines?(?: panel| settings)?|model (?:selector|picker|settings)|voice settings)", t)
+    if m:
+        w = m.group(1)
+        tab = "routines" if w.startswith("routine") else "brain" if w.startswith("model") else "voice" if w.startswith("voice") else ""
+        return [("ui", {"type": "settings_open", "tab": tab})]
+    if re.fullmatch(r"(?:which|what) model (?:are you (?:using|on)|is (?:this|it))|what(?:'s| is) your (?:model|brain)", t):
+        return [("model_say",)]
+    mode = extras.model_command(t)
+    if mode:
+        return [("model", mode)]
+    if re.fullmatch(r"(?:keep it|be|make (?:it|your answers)|answers?) (short|shorter|brief|balanced|normal|detailed|longer|long)(?: answers)?(?: please)?", t):
+        w = re.fullmatch(r"\w+(?: \w+)? (short|shorter|brief|balanced|normal|detailed|longer|long).*", t).group(1)
+        v = "short" if w in ("short", "shorter", "brief") else "detailed" if w in ("detailed", "longer", "long") else "balanced"
+        return [("setting", "answer_length", v), ("say", {"short": "Short answers from now on.", "balanced": "Balanced answers it is.",
+                                                         "detailed": "I'll go into more detail."}[v])]
+    m = re.fullmatch(rf"({_ON}|{_OFF}) (?:the )?follow[- ]?ups?(?: mode| listening)?", t)
+    if m:
+        on = not re.fullmatch(_OFF, m.group(1))
+        return [("setting", "follow_up", on), ("say", f"Follow-up listening {'on' if on else 'off'}.")]
+    if extras.BRIEF_RE.fullmatch(t):
+        return [("brief",)]
+    off = extras.calendar_command(t)
+    if off is not None:
+        return [("calendar", off)]
+    tc = extras.timer_command(t)
+    if tc:
+        return [tc]
+    td = extras.todo_command(text)
+    if td:
+        return [("todo",) + td]
+    ans = extras.math_answer(t)
+    if ans:
+        return [("say", ans)]
+    if re.fullmatch(r"(?:give me a |show me (?:a |the )?|take the |start the )?tour|show me around|what can you do", t):
+        return [("tour",)]
+    if re.fullmatch(r"(?:show|open|close|hide)(?: the)? (?:status|health)(?: dots| lights)?", t):
+        return [("ui", {"type": "health_toggle"})]
+    if re.fullmatch(r"(?:show|open|bring up)(?: me)? (?:my |the )?(?:calendar|schedule|agenda)", t):
+        return [("calendar", 0)]
+    if re.fullmatch(r"(?:show|open|bring up|pull up|go to)(?: me)? (?:the |my )?(?:settings|preferences)", t):
+        return [("ui", {"type": "settings_open", "tab": ""})]
+    if re.fullmatch(r"(?:show|open|bring up|pull up|go to)(?: me)? (?:the |my )?(?:to-?do list|tasks|todos)", t):
+        return [("ui", {"type": "todos"})]
+    if re.fullmatch(r"(?:show|open|bring up|pull up|go to)(?: me)? (?:the |my )?(?:spotify )?player", t):
+        return [("spotify", "show")]
+    if re.fullmatch(r"(?:show|open|bring up|pull up|go to)(?: me)? (?:the |my )?(?:spotify )?(?:song |music )?player(?: back| up)?(?: again)?", t):
+        return [("spotify", "show")]
     if re.fullmatch(r"(?:show|open|bring up|bring back|bring|pull up|where is|wheres|get)(?: me)? (?:the |my )?"
                     r"(?:spotify |music )?(?:song |music )?player(?: back| up)?(?: again)?", t):
         return [("spotify", "show")]

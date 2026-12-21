@@ -24,6 +24,7 @@ sys.path.insert(0, HERE)
 
 import brain as brain_mod
 import fast  # noqa: E402
+import extras  # noqa: E402
 import agents as agents_mod
 import spotify as spotify_mod
 import stt_apple
@@ -72,8 +73,15 @@ async def emit(ev):
             await send({"type": "text", "text": ev["text"]})
         await say_q.put((GEN, ev))
     else:
+        if ev["type"] == "model_used":
+            log("model", ev["model"])
         if ev["type"] == "error":
             log("error", ev["text"])
+            line = extras.friendly_error(ev["text"])  # say what went wrong, in plain words (#28)
+            ev = dict(ev, friendly=line)
+            await send(ev)
+            await say_q.put((GEN, {"type": "say", "text": line}))
+            return
         await send(ev)
 
 
@@ -132,6 +140,8 @@ async def meter():
             was = speaking
             if speaking:  # the always-on mic must not hear Zenith's own voice: cut its clip where Zenith starts
                 WAKE.finish()
+            elif FOLLOW["armed"]:  # done talking: start a clean round so a follow-up is heard on its own
+                asyncio.get_running_loop().call_later(0.7, WAKE.finish)
             await send({"type": "speaking", "on": speaking})
         if LISTENER.active or speaking:
             await send({"type": "level", "v": LISTENER.level if LISTENER.active else PLAYER.level})
@@ -238,6 +248,66 @@ def is_echo(text):
 
 LAST_SPOKE = [0.0]
 
+# ---------------- undo (#25): the last few things Zenith did, and how to take each back ----------------
+UNDO = []  # (time, label, async fn)
+
+
+def push_undo(label, fn):
+    UNDO.append((time.time(), label, fn))
+    del UNDO[:-10]
+
+
+async def do_undo():
+    while UNDO:
+        at, label, fn = UNDO.pop()
+        if time.time() - at > 15 * 60:
+            continue
+        try:
+            await fn()
+        except Exception as e:
+            log("undo failed", repr(e))
+            await emit({"type": "say", "text": "I couldn't undo that one."})
+            return
+        await send({"type": "ack", "icon": "↶", "text": "Undone"})
+        await emit({"type": "say", "text": f"Undone. I {label}."})
+        return
+    await emit({"type": "say", "text": "There's nothing recent to undo."})
+
+
+# ---------------- follow-up mode (#23): after an answer, keep listening a few seconds without the name ----------------
+FOLLOW = {"armed": 0.0, "shown": False}
+FOLLOW_S = 8.0
+NOT_A_FOLLOWUP = re.compile(r"^\W*(?:thanks?|thank you|thx|ok(?:ay)?|cool|great|nice|got it|alright|all right|perfect|awesome|"
+                            r"good|fine|sure|hmm+|uh+|um+|wow|right|yeah|yep)(?: (?:you|zenith|thanks|thank you|so much|man))*\W*$", re.I)
+
+
+def echo_like(text):
+    """Mostly Zenith's own recent words (its voice heard back through the mic, even garbled)?"""
+    words = re.findall(r"[a-z']+", (text or "").lower())
+    if not words:
+        return True
+    mine = set(re.findall(r"[a-z']+", " ".join(LAST_SAID[-6:]).lower()))
+    return sum(w in mine for w in words) / len(words) >= 0.5
+
+
+def follow_open():
+    if not FOLLOW["armed"] or PLAYER.busy() or LISTENER.active or (BRAIN and BRAIN.lock.locked()) \
+            or not brain_mod.settings().get("follow_up", True):
+        return False
+    return time.time() - max(LAST_SPOKE[0], FOLLOW["armed"]) < FOLLOW_S
+
+
+async def follow_loop():
+    """Tells the UI while a follow-up can be spoken without the name."""
+    while True:
+        await asyncio.sleep(0.25)
+        on = follow_open()
+        if on != FOLLOW["shown"]:
+            FOLLOW["shown"] = on
+            if not on and FOLLOW["armed"] and time.time() - max(LAST_SPOKE[0], FOLLOW["armed"]) >= FOLLOW_S:
+                FOLLOW["armed"] = 0.0
+            await send({"type": "follow", "on": on, "secs": FOLLOW_S})
+
 
 WAKE_RE = None
 START_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:seen\s+it|scene\s+it|seenith|seen\s+if|sin\s+it|zen|zane\s+it|senate|xena|zenna|seneth)\b[\s,.!?:-]*", re.I)
@@ -303,6 +373,10 @@ async def wake_round():
         # Zenith's own name in what it is saying right now must not wake it
         own_name = speaking and any(wake_match(x) is not None for x in LAST_SAID[-2:])
         apple = APPLE.ok() and not LISTEN_BUSY
+        # just answered: a follow-up needs no "Zenith". Only a round that began after Zenith went quiet can take one,
+        # so the tail of its own voice is never mistaken for you
+        follow = follow_open() and not speaking and time.time() - LAST_SPOKE[0] > 0.6
+        follow_ok = follow
 
         def heard(t):
             try:
@@ -315,7 +389,16 @@ async def wake_round():
                 return
             WAKE.heard_at = time.time()
             hit["text"] = t
-            if hit["on"] or own_name or wake_match(t) is None or said_by_zenith(t) or is_echo(t):
+            if hit["on"] or own_name or said_by_zenith(t) or is_echo(t):
+                return
+            if wake_match(t) is None:
+                if not (follow_ok and follow_open() and len(t.split()) >= 2 and not NOT_A_FOLLOWUP.match(t) and not echo_like(t)):
+                    return
+                hit["follow"] = True
+                FOLLOW["armed"] = 0.0
+                hit["on"] = True
+                WAKE.end_after = 2.2 if UNFINISHED.search(t) else 1.1
+                loop.call_soon_threadsafe(lambda: asyncio.ensure_future(wake_now(t)))
                 return
             hit["on"] = True
             WAKE.end_after = 0.9  # name heard: finish as soon as you pause
@@ -346,11 +429,18 @@ async def wake_round():
         if not text and not hit["on"]:
             text = await asyncio.to_thread(voice.transcribe_array, audio)
         rest = wake_match(text) if text else None
+        if rest is None and text and (hit.get("follow") or (follow_ok and not hit["on"] and len(text.split()) >= 2
+                                                            and not NOT_A_FOLLOWUP.match(text) and not is_echo(text)
+                                                            and not echo_like(text)
+                                                            and not said_by_zenith(text))):
+            rest = text.strip()  # a follow-up question, no name needed
+            hit["follow"] = True
+            FOLLOW["armed"] = 0.0
         if not hit["on"] and (rest is None or is_echo(text) or said_by_zenith(text) or LISTEN_BUSY):
             return
         if rest is None:
             rest = ""
-        log("wake", repr(text))
+        log("follow-up" if hit.get("follow") else "wake", repr(text))
         if rest.lower().strip(" .!") in ("stop", "cancel", "never mind", "nevermind", "shut up", "quiet", "be quiet"):
             await stop_all()
             await send({"type": "status", "text": "READY"})
@@ -543,6 +633,7 @@ async def _do_listen(manual, target=None):
 async def handle(text):
     """Instant local commands first (milliseconds); everything else goes to Claude."""
     t0 = time.time()
+    FOLLOW["armed"] = 0.0  # a new request: the follow-up window belongs to its answer, not the last one
     w = AGENTS.match_confirm(text)
     if w:  # "Send those out": the go-ahead a window is waiting for
         log("confirm ->", w.id, repr(text))
@@ -554,6 +645,10 @@ async def handle(text):
         await live_set(False)
         await emit({"type": "anno", "shapes": [], "replace": True})
         await emit({"type": "say", "text": "Stopped watching."})
+        return
+    r = extras.routine_for(text)
+    if r:  # "good morning", "focus mode": a routine (#26)
+        await run_routine(r)
         return
     aw = AGENTS.asking_window()
     if aw:  # a window asked you something: your answer goes to that window, unless it's a plain command
@@ -610,6 +705,7 @@ async def handle(text):
             await run_fast(quick, t0, text, done=not rest)
             if rest:
                 await BRAIN.ask(" and ".join(rest))
+                FOLLOW["armed"] = time.time()
             return
     try:
         actions = fast.match(text, BRAIN.panel_open)
@@ -618,6 +714,7 @@ async def handle(text):
         actions = None
     if not actions:
         await BRAIN.ask(text)
+        FOLLOW["armed"] = time.time()
         return
     await run_fast(actions, t0, text)
 
@@ -666,13 +763,42 @@ async def run_fast(actions, t0, text, done=True):
         kind = a[0]
         if kind == "ui":
             await send(a[1])
+            ev = a[1]
+            if ev.get("type") == "panel" and ev.get("action") in ("close", "close_all") or ev.get("type") == "close_all":
+                async def undo():
+                    await send({"type": "reopen"})
+                push_undo("brought it back", undo)
         elif kind == "stop":
             await stop_all()
         elif kind == "osa":
-            fast.run_osa(a[1])
+            if "volume" in a[1]:  # one call: note the old volume (for undo) and change it
+                script = ("set s to get volume settings\n" + a[1] +
+                          "\nreturn ((output volume of s) as text) & \",\" & ((output muted of s) as text)")
+
+                async def change(script=script, cmd=a[1]):  # in the background: the command returns at once
+                    r = await asyncio.to_thread(fast.subprocess.run, ["osascript", "-e", script], capture_output=True, text=True)
+                    m = re.match(r"(\d+),(\w+)", r.stdout.strip())
+                    if not m:
+                        fast.run_osa(cmd)
+                        return
+                    vol, muted = m.group(1), m.group(2)
+
+                    async def undo(vol=vol, muted=muted):
+                        fast.run_osa(f"set volume output volume {vol}")
+                        fast.run_osa(f"set volume output muted {muted}")
+                    push_undo(f"put the volume back to {vol} percent", undo)
+                asyncio.create_task(change())
+            else:
+                fast.run_osa(a[1])
         elif kind == "setting":
+            old = brain_mod.settings().get(a[1])
             brain_mod.save_settings({a[1]: a[2]})
             await send({"type": "settings", "settings": brain_mod.settings()})
+
+            async def undo(k=a[1], v=old):
+                brain_mod.save_settings({k: v})
+                await send({"type": "settings", "settings": brain_mod.settings()})
+            push_undo("put that setting back", undo)
         elif kind == "say":
             await emit({"type": "say", "text": a[1]})
             spoke = True
@@ -686,6 +812,11 @@ async def run_fast(actions, t0, text, done=True):
             spoke = True
         elif kind == "spotify_last":
             await spotify_play(dict(spot_last()))
+        elif kind == "undo":
+            await do_undo()
+            spoke = True
+        else:
+            spoke = await run_extra(a) or spoke
     if not done:
         return
     if spoke:
@@ -696,6 +827,233 @@ async def run_fast(actions, t0, text, done=True):
             await send({"type": "ack", "icon": a[0], "text": a[1]})
         await send({"type": "status", "text": "READY"})
     log(f"fast {text!r} in {(time.time() - t0) * 1000:.0f} ms")
+
+
+# ---------------- batch B/C instant actions ----------------
+async def say(text):
+    await emit({"type": "say", "text": text})
+
+
+async def run_extra(a):
+    """Instant local actions: timers, to-dos, brief, calendar, models, tour. Returns True if it spoke."""
+    kind = a[0]
+    if kind == "timer":
+        _, secs, label = a
+        tid = BRAIN.add_timer(time.time() + secs, label)
+        await send({"type": "timers", "items": BRAIN.timer_list()})
+
+        async def undo():
+            BRAIN.cancel_timer_id(tid)
+            await send({"type": "timers", "items": BRAIN.timer_list()})
+        push_undo(f"cancelled the {label.lower()} {'timer' if label == 'Timer' else 'reminder'}", undo)
+        if secs >= 3 * 3600 or label not in ("Timer",) and secs > 15 * 60:
+            due = time.localtime(time.time() + secs)
+            when = time.strftime("%-I:%M %p", due).replace("AM", "a.m.").replace("PM", "p.m.")
+            await say(f"Okay, I'll remind you at {when}." if label != "Timer" else f"Timer set, done at {when}.")
+        else:
+            line = extras.say_duration(secs) + ("" if label == "Timer" else ", " + label.lower()) + ". Starting now."
+            await say(line[0].upper() + line[1:])
+        return True
+    if kind == "timer_cancel":
+        want = a[1].lower()
+        gone = [(tid, l, due) for tid, (_, l, due) in list(BRAIN.timers.items()) if not want or want in l.lower()]
+        for tid, _, _ in gone:
+            BRAIN.cancel_timer_id(tid)
+        await send({"type": "timers", "items": BRAIN.timer_list()})
+        if not gone:
+            await say("No timer like that is running." if BRAIN.timers else "No timers are running.")
+            return True
+
+        async def undo(gone=gone):
+            for _, l, due in gone:
+                if due > time.time():
+                    BRAIN.add_timer(due, l)
+            await send({"type": "timers", "items": BRAIN.timer_list()})
+        push_undo("restarted it", undo)
+        await say("Timer cancelled." if len(gone) == 1 else f"Cancelled {len(gone)} timers.")
+        return True
+    if kind == "timer_left":
+        ts = sorted(BRAIN.timer_list(), key=lambda x: x["left"])
+        if not ts:
+            await say("No timers are running.")
+        else:
+            await say(" ".join(f"{'Your timer' if t['label'] == 'Timer' else t['label']}: {extras.say_duration(t['left'])} left." for t in ts[:3]))
+        return True
+    if kind == "todo":
+        op, what = a[1], (a[2] if len(a) > 2 else "")
+        items = brain_mod.load_todos()
+        if op == "todo_read":
+            left = [t["text"] for t in items if not t.get("done")]
+            await send({"type": "todos"})
+            n = len(left)
+            await say(f"You have {n} thing{'s' * (n != 1)} on your list: {extras.spoken_list(left[:6])}." if left
+                      else "Your list is clear. Nothing to do.")
+            return True
+        if op == "todo_add":
+            tid = uuid.uuid4().hex[:6]
+            items.append({"id": tid, "text": what, "done": False, "at": time.time()})
+            brain_mod.save_todos(items)
+            await send({"type": "todos"})
+
+            async def undo():
+                brain_mod.save_todos([i for i in brain_mod.load_todos() if i["id"] != tid])
+                await send({"type": "todos"})
+            push_undo(f"took {what} off your list", undo)
+            await send({"type": "ack", "icon": "＋", "text": what[:40]})
+            await say(f"Added {what}.")
+            return True
+        it = extras.find_todo(items if op != "todo_done" else [i for i in items if not i.get("done")] or items, what)
+        if not it:
+            await say(f"I couldn't find {what} on your list.")
+            return True
+        before = dict(it)
+        if op == "todo_remove":
+            brain_mod.save_todos([i for i in items if i["id"] != it["id"]])
+            msg = f"Removed {it['text']}."
+        else:
+            it["done"] = op == "todo_done"
+            brain_mod.save_todos(items)
+            left = sum(1 for i in items if not i.get("done"))
+            msg = (f"Done: {it['text']}. " + (f"{left} to go." if left else "That's everything!")) if it["done"] else f"{it['text']} is open again."
+        await send({"type": "todos"})
+
+        async def undo(before=before):
+            cur = [i for i in brain_mod.load_todos() if i["id"] != before["id"]]
+            cur.append(before)
+            cur.sort(key=lambda i: i.get("at", 0))
+            brain_mod.save_todos(cur)
+            await send({"type": "todos"})
+        push_undo(f"put {before['text']} back the way it was", undo)
+        await say(msg)
+        return True
+    if kind == "brief":
+        if not extras.BRIEF.get("weather") or time.time() - extras.BRIEF["at"] > 3600:
+            await extras.refresh_brief()
+        if extras.BRIEF.get("weather"):
+            await send(extras.BRIEF["weather"])
+        await send({"type": "todos"})
+        if extras._ICS_CACHE["text"]:
+            await show_calendar(0, speak=False)
+        await say(extras.compose_brief(brain_mod.settings().get("name") or "", BRAIN.timer_list()))
+        FOLLOW["armed"] = time.time()
+        return True
+    if kind == "calendar":
+        await show_calendar(a[1])
+        return True
+    if kind == "model":
+        mode = a[1]
+        brain_mod.save_settings({"model_mode": mode})
+        await send({"type": "settings", "settings": brain_mod.settings()})
+        lines = {"auto": "Auto mode. Haiku for quick things, Sonnet when it gets harder.",
+                 "fast": "Switched to Haiku. Fastest answers.", "smart": "Switched to Sonnet. Sharper, a touch slower.",
+                 "deep": "Switched to Opus. My deepest thinking; answers take longer."}
+        await say(lines[mode])
+        return True
+    if kind == "model_say":
+        s = brain_mod.settings()
+        mode = s.get("model_mode", "auto")
+        last = (BRAIN.turn_model or "").replace("claude-", "").split("-")[0].title()
+        await say(f"Auto mode: Haiku for quick things, Sonnet for harder ones{'. Last answer used ' + last if last else ''}."
+                  if mode == "auto" else f"I'm on {extras.MODELS[mode][1]}.")
+        return True
+    if kind == "tour":
+        await send({"type": "tour"})
+        await say("Here's a quick tour. Say Zenith anywhere in a sentence. After I answer, just keep talking for a few "
+                  "seconds, no name needed. Say undo to take back what I just did, and open settings for everything else.")
+        return True
+    return False
+
+
+async def show_calendar(offset, speak=True):
+    evs, err = await extras.calendar_day(offset)
+    when = "today" if offset == 0 else "tomorrow"
+    if err == "none":
+        if speak:
+            await send({"type": "settings_open", "tab": "calendar"})
+            await say("Your calendar isn't connected yet. I've opened the calendar settings: paste your Google "
+                      "Calendar's secret iCal address there.")
+        return
+    if err:
+        log("calendar", err)
+        if speak:
+            await say("I couldn't reach your calendar just now.")
+        return
+    body = "\n".join(f"- **{'All day' if e['all_day'] else extras.say_clock(e['start'])}** {e['title']}" for e in evs) or "Nothing scheduled."
+    await send({"type": "card", "title": f"📅 {when.title()}", "body": body, "id": "calendar"})
+    if speak:
+        await say(extras.say_events(evs, when))
+
+
+ROUTINE_RAN = {}  # routine id -> date it last ran on its schedule
+
+
+async def run_routine(r):
+    """Run a routine's steps in order, each exactly as if you'd said it. 'say ...' steps are spoken as written."""
+    log("routine", r["name"], r["steps"])
+    await send({"type": "ack", "icon": "⚡", "text": r["name"]})
+    for step in r["steps"]:
+        step = step.strip()
+        if not step:
+            continue
+        m = re.match(r"(?:say|speak)\s+(.+)", step, re.I)
+        if m:
+            await say(m.group(1))
+            continue
+        m = re.match(r"wait\s+(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)?$", step, re.I)
+        if m:
+            await asyncio.sleep(min(60.0, float(m.group(1))))
+            continue
+        if extras.routine_for(step):  # no routine inside a routine (no loops)
+            continue
+        await handle(step)
+        await asyncio.sleep(0.4)
+    await emit({"type": "done"})
+
+
+async def routine_clock():
+    """Runs routines that have a time set (and days, if chosen) once on each such day."""
+    while True:
+        await asyncio.sleep(20)
+        try:
+            now = time.localtime()
+            hm, today = time.strftime("%H:%M", now), time.strftime("%Y-%m-%d", now)
+            for r in extras.load_routines():
+                if not r.get("enabled", True) or not r.get("at") or r["at"] != hm:
+                    continue
+                if r.get("days") and now.tm_wday not in r["days"]:
+                    continue
+                if ROUTINE_RAN.get(r["id"]) == today:
+                    continue
+                ROUTINE_RAN[r["id"]] = today
+                asyncio.create_task(run_routine(r))
+        except Exception as e:
+            log("routine clock", repr(e))
+
+
+async def brief_loop():
+    """Keeps the morning brief's weather and calendar fresh, so 'brief me' answers instantly (#19)."""
+    await asyncio.sleep(5)
+    while True:
+        try:
+            await extras.refresh_brief()
+        except Exception as e:
+            log("brief refresh", repr(e))
+        await asyncio.sleep(20 * 60)
+
+
+async def health_loop():
+    """The status dots (#24): microphone, speech recognition, Claude, wake word, model."""
+    while True:
+        try:
+            s = brain_mod.settings()
+            mic = WAKE_MIC.stream is not None and WAKE_MIC.stream.active
+            await send({"type": "health", "mic": bool(mic), "stt": bool(APPLE.ok()), "wake": s.get("wake_word", True),
+                        "claude": "error" if BRAIN.last_error else "ok" if BRAIN.client is not None else "off",
+                        "claude_err": BRAIN.last_error[:140], "model": extras.model_label(s),
+                        "turn_model": (BRAIN.turn_model or "").replace("claude-", ""), "follow": s.get("follow_up", True)})
+        except Exception as e:
+            log("health", repr(e))
+        await asyncio.sleep(3)
 
 
 # ---------------- Spotify ----------------
@@ -891,7 +1249,7 @@ async def spotify_action(op, arg=None):
 
 SPOTIFY_LOGIN = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
 NEW_WINDOW = re.compile(r"^\W*(?:(?:hey |ok |okay )?zenith[, ]+)?(?:please )?(?:in |open |make |create |start |spin up )?(?:a )?"
-                        r"new (?:window|agent|tab)[,:.]?\s*(?:and |to |that |which )?(.+)$", re.I)
+                        r"(?:new (?:window|agent|tab)|(?:an? )?(?:background )?agent|in the background)[,:.]?\s*(?:and |to |that |which |for )?(.+)$", re.I)
 BRAIN = None
 AGENTS = None
 SPOTIFY = None
@@ -1069,6 +1427,12 @@ async def ws_handler(req):
             elif t == "onboarded":  # setup finished
                 nm = brain_mod.settings().get("name") or ""
                 await emit({"type": "say", "text": f"All set{', ' + nm if nm else ''}. Say Zenith whenever you need me."})
+            elif t == "routine_run":
+                r = next((x for x in extras.load_routines() if x["id"] == m.get("id")), None)
+                if r:
+                    asyncio.create_task(run_routine(r))
+            elif t == "undo":
+                asyncio.create_task(do_undo())
             elif t == "memory_forget":
                 mem = [x for x in brain_mod.load_memory() if x != m.get("text")]
                 brain_mod.save_memory(mem)
@@ -1196,9 +1560,29 @@ async def api_signins(req):
     return web.json_response(out)
 
 
+async def api_routines(req):
+    if req.method == "POST":
+        return web.json_response(extras.save_routines(await req.json()))
+    return web.json_response(extras.load_routines())
+
+
+async def api_calendar_test(req):
+    evs, err = await extras.calendar_day(0)
+    if err == "none":
+        return web.json_response({"ok": False, "text": "No address yet."})
+    if err:
+        return web.json_response({"ok": False, "text": err})
+    return web.json_response({"ok": True, "text": extras.say_events(evs)})
+
+
 async def api_settings(req):
     if req.method == "POST":
-        s = brain_mod.save_settings(await req.json())
+        body = await req.json()
+        s = brain_mod.save_settings(body)
+        if "calendar_ics" in body:
+            extras._ICS_CACHE.update(url="", at=0.0, text="")
+            asyncio.create_task(extras.refresh_brief())
+        await send({"type": "settings", "settings": s})
         WAKE.stop()  # restart the wake loop with the new setting
         return web.json_response(s)
     return web.json_response(brain_mod.settings())
@@ -1260,6 +1644,9 @@ async def start_server(port):
     BRAIN.restore_timers()
     brain_mod.clean_memory()
     BRAIN.on_panel_sites = lambda: list(PANEL.sites().values())
+    BRAIN.on_undo = push_undo
+    for job in (follow_loop, routine_clock, brief_loop, health_loop):
+        asyncio.create_task(job())
     asyncio.create_task(speaker())
     asyncio.create_task(meter())
     async def keep_wake_alive():
@@ -1280,6 +1667,8 @@ async def start_server(port):
     app.router.add_route("*", "/api/music", api_music)
     app.router.add_post("/api/open", api_open)
     app.router.add_route("*", "/api/settings", api_settings)
+    app.router.add_route("*", "/api/routines", api_routines)
+    app.router.add_get("/api/calendar_test", api_calendar_test)
     app.router.add_get("/api/signins", api_signins)
     app.router.add_post("/api/log", api_log)
     app.router.add_static("/web", WEB)
