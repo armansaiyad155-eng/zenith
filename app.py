@@ -240,6 +240,7 @@ LAST_SPOKE = [0.0]
 
 
 WAKE_RE = None
+START_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:seen\s+it|scene\s+it|seenith|seen\s+if|sin\s+it|zen|zane\s+it|senate|xena|zenna|seneth)\b[\s,.!?:-]*", re.I)
 
 
 def wake_match(text):
@@ -249,10 +250,17 @@ def wake_match(text):
     import re
     global WAKE_RE
     if WAKE_RE is None:
-        WAKE_RE = re.compile(r"(?:\b(?:hey|hi|ok|okay|yo|oh)[\s,]+)?\b(?:zenith|zenit|zennith|zenath|zeneth|zenyth|xenith|senith|zenix)(?:'s)?\b[\s,.!?:-]*",
+        # forgiving on purpose: any z/s/x + e + n + vowel + t/th sound (zenith, zenit, senith, xeneth, zeenath,
+        # zennith...), "zen it(h)", "the nith", "zenix". Real words like "sent" or "senate" don't match.
+        WAKE_RE = re.compile(r"(?:\b(?:hey|hi|ok|okay|yo|oh|a)[\s,]+)?\b(?:[zsx]h?e{1,2}n{1,2}[aeiouy][tθ]h?|zen[\s-]+(?:it|ith|eth|ath)|the\s+nith|zenix|zenif)(?:'s|s)?\b[\s,.!?:-]*",
                              re.I)
     if not WAKE_RE.search(text):
-        return None
+        # at the very start of what you said, also accept what the recognizer turns the name into
+        # ("Seen it, what time is it" / "Scene it" / "Zen, open YouTube"); mid-sentence these stay ordinary words
+        m = START_RE.match(text)
+        if not m:
+            return None
+        return re.sub(r"\s+", " ", text[m.end():]).strip(" ,.!?:-")
     rest = WAKE_RE.sub(" ", text, count=1)
     return re.sub(r"\s+", " ", rest).strip(" ,.!?:-")
 
@@ -290,24 +298,58 @@ async def wake_round():
         if not speaking and time.time() - LAST_SPOKE[0] < 0.8:  # the room still rings with Zenith's last words
             await asyncio.sleep(0.2)
             return
+        loop = asyncio.get_running_loop()
+        hit = {"on": False, "text": ""}
+        # Zenith's own name in what it is saying right now must not wake it
+        own_name = speaking and any(wake_match(x) is not None for x in LAST_SAID[-2:])
+        apple = APPLE.ok() and not LISTEN_BUSY
+
+        def heard(t):
+            try:
+                _heard(t)
+            except Exception as e:
+                log("wake partial error", repr(e))
+
+        def _heard(t):  # Apple's live words, as you speak: react the instant the name appears
+            if not t:
+                return
+            WAKE.heard_at = time.time()
+            hit["text"] = t
+            if hit["on"] or own_name or wake_match(t) is None or said_by_zenith(t) or is_echo(t):
+                return
+            hit["on"] = True
+            WAKE.end_after = 0.9  # name heard: finish as soon as you pause
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(wake_now(t)))
+
+        if apple:
+            APPLE.on_partial = heard
+            await asyncio.to_thread(APPLE.begin)  # never block the app while waiting for the recognizer
         try:
-            # while Zenith talks, only a clearly louder voice than its own echo counts (say "Zenith" to cut in)
+            # while Zenith talks, only a clearly louder voice than its own echo counts for the old path
             audio = await asyncio.to_thread(WAKE.record, False, 8.0 if speaking else 12.0, 30.0, 1.2,
-                                            0.03 if speaking else 0.004)
+                                            0.03 if speaking else 0.004, APPLE.feed if apple else None, 0.15, WAKE_MIC)
         except Exception as e:
-            log("wake mic", e)
+            if apple:
+                APPLE.cancel()
+            log("wake mic", repr(e))
             await asyncio.sleep(2)
             return
         if audio is None or LISTENER.active or WAKE.cancelled:
+            if apple:
+                APPLE.cancel()
             return
         text = None
-        if APPLE.ok() and not LISTEN_BUSY:  # Apple hears "Zenith" far more reliably than Whisper
-            text = await asyncio.to_thread(APPLE.transcribe, audio)
-        if text is None:
+        if apple:
+            text = await asyncio.to_thread(APPLE.end, 2.5)
+            if hit["on"] and (not text or wake_match(text) is None):
+                text = hit["text"]  # the final pass dropped the name: trust what we heard live
+        if not text and not hit["on"]:
             text = await asyncio.to_thread(voice.transcribe_array, audio)
         rest = wake_match(text) if text else None
-        if rest is None or is_echo(text) or said_by_zenith(text) or LISTEN_BUSY:
+        if not hit["on"] and (rest is None or is_echo(text) or said_by_zenith(text) or LISTEN_BUSY):
             return
+        if rest is None:
+            rest = ""
         log("wake", repr(text))
         if rest.lower().strip(" .!") in ("stop", "cancel", "never mind", "nevermind", "shut up", "quiet", "be quiet"):
             await stop_all()
@@ -320,10 +362,20 @@ async def wake_round():
             asyncio.create_task(handle(rest))
             await asyncio.sleep(0.6)  # let the reply start; the loop itself pauses while Zenith speaks
         else:  # just "Zenith": no spoken "Yes?", the waveform simply starts listening for the command
-            if PLAYER.busy() or BRAIN.lock.locked():
-                await stop_all()
-            await send({"type": "wake"})
+            if not hit["on"]:
+                if PLAYER.busy() or BRAIN.lock.locked():
+                    await stop_all()
+                await send({"type": "wake"})
             await do_listen(False)
+
+
+async def wake_now(t):
+    """The name was just heard mid-sentence: cut Zenith off and show it's listening right away,
+    before you've even finished talking."""
+    log("wake (live)", repr(t))
+    if PLAYER.busy() or BRAIN.lock.locked():
+        await stop_all()
+    await send({"type": "wake"})
 
 
 LISTEN_BUSY = False
@@ -824,6 +876,7 @@ APPLE = stt_apple.AppleSTT(lambda *a: log(*a))
 PLAYER = audio_mod.Player()
 LISTENER = audio_mod.Listener()
 WAKE = audio_mod.Listener()
+WAKE_MIC = audio_mod.Mic()  # stays open, so the start of "Zenith" is never lost between rounds
 PANEL = None
 
 

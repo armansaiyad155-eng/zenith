@@ -20,7 +20,7 @@ def user_name():
 
 
 NAME = user_name()
-HINTS = "|".join(w for w in ["Zenith", NAME, "WhatsApp", "YouTube", "Spotify", "VS Code", "GitHub", "Gmail",
+HINTS = "|".join(w for w in ["Zenith", "Hey Zenith", "OK Zenith", NAME, "WhatsApp", "YouTube", "Spotify", "VS Code", "GitHub", "Gmail",
                              "ChatGPT", "Claude", "Discord", "Notion"] if w)
 # words Apple often hears slightly wrong
 FIX = [(re.compile(r"\b(Zenit|Zennith|Zenath|Zeneth|Zenyth|Xenith|Senith|Zenix)\b", re.I), "Zenith")]

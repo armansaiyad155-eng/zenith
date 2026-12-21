@@ -20,6 +20,9 @@
 
 - Camera: always uses the real webcam (FaceTime HD), skipping OBS and other virtual cameras.
 
+- Agent windows: results now show as properly formatted text (headings, bold, lists, links) in a scrollable area, instead of a tiny faded line cut at 400 characters. Hand and trackpad scrolling both work.
+- Wake word: the mic stays open with a 1.5 s rewind, so "Zenith" is never lost between listening rounds. Words stream to the recognizer live, so Zenith reacts while you're still saying its name. Much more forgiving of mishearings (zenit, senith, xeneth, "seen it", "zen"...), and it finishes about 1 s after you stop talking.
+
 ## Round 14 (19 Dec) — reliability
 
 - "Zenith" no longer goes deaf: the wake word stayed ignored while Claude was answering a request you'd started by palm, space or a bare "Zenith", and after every command it waited for Claude to fully finish. Now the mic is free again the moment you stop talking.

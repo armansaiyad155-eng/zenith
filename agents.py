@@ -180,7 +180,7 @@ class AgentWindow:
                     for b in msg.content:
                         if isinstance(b, TextBlock) and b.text.strip():
                             self.last_text = b.text.strip()
-                            await self.ui("note", text=self.last_text[:400])
+                            await self.ui("note", text=self.last_text[:6000])
                         elif isinstance(b, ToolUseBlock) and b.name in ("WebSearch", "WebFetch"):
                             q = (b.input or {}).get("query") or (b.input or {}).get("url") or ""
                             await self.ui("activity", text=("Searching " if b.name == "WebSearch" else "Reading ") + str(q)[:70])

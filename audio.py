@@ -82,6 +82,42 @@ class Player:
         return time.time() - self._idle_since < 0.25  # let the buffer drain
 
 
+class Mic:
+    """One always-open microphone stream for the wake word. Keeps the last few seconds, so a new listening round
+    starts with what you said just before it: nothing falls in the gap between rounds."""
+
+    def __init__(self, keep_s=4.0):
+        self.blocks = []      # (index, samples)
+        self.n = 0
+        self.keep = int(keep_s * SR_IN / 800) + 1
+        self.lock = threading.Lock()
+        self.stream = None
+
+    def _cb(self, indata, frames, t, status):
+        with self.lock:
+            self.blocks.append((self.n, indata[:, 0].copy()))
+            self.n += 1
+            if len(self.blocks) > self.keep:
+                del self.blocks[: len(self.blocks) - self.keep]
+
+    def ensure(self):
+        if self.stream is None or not self.stream.active:
+            try:
+                if self.stream is not None:
+                    self.stream.close()
+            except Exception:
+                pass
+            self.stream = sd.InputStream(samplerate=SR_IN, channels=1, dtype="float32", blocksize=800, callback=self._cb)
+            self.stream.start()
+            time.sleep(0.1)
+
+    def since(self, i):
+        """Blocks recorded at index >= i, and the next index to ask for."""
+        with self.lock:
+            out = [b for k, b in self.blocks if k >= i]
+            return out, self.n
+
+
 class Listener:
     """Records one utterance. Ends after ~1.8 s of silence following real speech (or on stop() if manual)."""
 
@@ -102,8 +138,13 @@ class Listener:
         if self.active:
             self._end.set()
 
-    def record(self, manual=False, max_s=30.0, no_speech_s=7.0, end_silence_s=1.1, floor=0.004):
-        """Blocking. Returns float32 audio at 16 kHz, or None if nothing was said."""
+    def record(self, manual=False, max_s=30.0, no_speech_s=7.0, end_silence_s=1.1, floor=0.004, on_audio=None, min_voiced=0.35,
+               mic=None, preroll_s=1.5):
+        """Blocking. Returns float32 audio at 16 kHz, or None if nothing was said.
+        on_audio(samples) gets every new block as it arrives (for live recognition). Setting self.end_after
+        (seconds of silence) while recording ends it sooner, e.g. once the wake word has been heard."""
+        self.end_after = None
+        self.heard_at = 0.0  # last time the recognizer heard words (counts as voice for quiet speech)
         chunks = []
         spoke = False
         voiced = 0.0  # seconds of speech heard: a cough or click doesn't count as having spoken
@@ -118,15 +159,39 @@ class Listener:
         self.live = chunks   # read by the live-caption loop while recording
         self.spoke = False
 
+        stream = None
+        if mic is not None:  # shared always-open mic: start with the last moment before this round
+            mic.ensure()
+            _, nxt = mic.since(10 ** 12)
+            pos = [max(0, nxt - int(preroll_s * SR_IN / 800))]
+
+            class _Feed:
+                def __enter__(self_):
+                    return self_
+
+                def __exit__(self_, *a):
+                    return False
+            stream = _Feed()
+
+            def pump():
+                got, pos[0] = mic.since(pos[0])
+                chunks.extend(got)
         try:
-            with sd.InputStream(samplerate=SR_IN, channels=1, dtype="float32", blocksize=800, callback=cb):
+            with (stream or sd.InputStream(samplerate=SR_IN, channels=1, dtype="float32", blocksize=800, callback=cb)):
                 seen = 0
                 while not self._end.is_set():
                     time.sleep(0.05)
+                    if mic is not None:
+                        pump()
                     if len(chunks) == seen:
                         continue
                     new = np.concatenate(chunks[seen:])
                     seen = len(chunks)
+                    if on_audio:
+                        try:
+                            on_audio(new)
+                        except Exception:
+                            on_audio = None
                     rms = float(np.sqrt(np.mean(new ** 2)))
                     self.level = rms
                     now = time.time()
@@ -134,7 +199,7 @@ class Listener:
                     if rms > thresh:
                         voiced += len(new) / SR_IN
                         last_voice = now
-                        if voiced > 0.35:
+                        if voiced > min_voiced:
                             spoke = self.spoke = True
                     elif not spoke:
                         noise.append(rms)
@@ -143,7 +208,9 @@ class Listener:
                         if now - start > 60:
                             break
                         continue
-                    if spoke and now - last_voice > end_silence_s:
+                    if self.end_after and now - self.heard_at > self.end_after:
+                        break  # the name was heard: the recognizer's words (not room noise) decide when you're done
+                    if spoke and not self.end_after and now - last_voice > end_silence_s:
                         break
                     if not spoke and now - start > no_speech_s:
                         break
@@ -152,6 +219,6 @@ class Listener:
         finally:
             self.active = False
             self.level = 0.0
-        if not chunks or (not spoke and not manual):
+        if not chunks or (not spoke and not manual and not self.end_after):
             return None
         return np.concatenate(chunks)

@@ -201,8 +201,7 @@ function spawnAgentWin(id, r, listening) {
     <div class="aw-orb"><i></i></div>
     <div class="aw-task"></div>
     <div class="aw-prog"><span class="aw-label">Listening…</span><i class="aw-bar"><b></b></i></div>
-    <div class="aw-list"></div>
-    <div class="aw-draft"></div>
+    <div class="aw-scroll"><div class="aw-list"></div><div class="aw-out md"></div><div class="aw-draft md"></div></div>
     <div class="aw-foot"></div>`;
   c.querySelector('.x').onclick = () => closeCard(c);
   c.querySelector('.aw-mic').onclick = () => { c.classList.add('listening'); wsSend({ type: 'agent_listen', id }); };
@@ -216,9 +215,38 @@ function livePartial(text, target) {
   const lw = target && agentWins[target] ? agentWins[target].querySelector('.aw-task') : null;
   if (lw) { lw.textContent = text; lw.classList.add('on'); }
 }
+// small, safe markdown: headings, bold/italic, code, links, bullet and numbered lists, paragraphs
+function md(src) {
+  const inline = (t) => esc(t)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/__([^_]+)__/g, '<b>$1</b>')
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1<i>$2</i>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a data-url="$2">$1</a>')
+    .replace(/(^|\s)(https?:\/\/[^\s<]+)/g, '$1<a data-url="$2">$2</a>');
+  let html = '', list = null;
+  const close = () => { if (list) { html += `</${list}>`; list = null; } };
+  for (const raw of String(src).replace(/\r/g, '').split('\n')) {
+    const line = raw.trimEnd();
+    let m;
+    if (!line.trim()) { close(); continue; }
+    if ((m = line.match(/^\s*#{1,6}\s+(.*)/))) { close(); html += `<h4>${inline(m[1])}</h4>`; }
+    else if ((m = line.match(/^\s*[-*•]\s+(.*)/))) { if (list !== 'ul') { close(); html += '<ul>'; list = 'ul'; } html += `<li>${inline(m[1])}</li>`; }
+    else if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== 'ol') { close(); html += '<ol>'; list = 'ol'; } html += `<li>${inline(m[1])}</li>`; }
+    else if (/^\s*(---+|\*\*\*+)\s*$/.test(line)) { close(); html += '<hr>'; }
+    else { close(); html += `<p>${inline(line)}</p>`; }
+  }
+  close();
+  return html;
+}
+function mdLinks(el) { el.querySelectorAll('a[data-url]').forEach((a) => { a.dataset.hit = 'btn'; a.onclick = () => openWeb(a.dataset.url, '', true); }); }
 function typeOut(el, text) {
-  clearInterval(el._t); let i = 0; el.textContent = ''; el.classList.add('on');
-  el._t = setInterval(() => { i += 3; el.textContent = text.slice(0, i); if (i >= text.length) clearInterval(el._t); }, 16);
+  clearInterval(el._t); let i = 0; el.innerHTML = ''; el.classList.add('on');
+  const box = el.closest('.aw-scroll');
+  el._t = setInterval(() => {
+    i += 6; el.innerHTML = md(text.slice(0, i));
+    if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 80) box.scrollTop = 1e6;  // follow unless you scrolled up
+    if (i >= text.length) { clearInterval(el._t); mdLinks(el); }
+  }, 16);
 }
 function agentEvent(m) {
   const c = agentWins[m.id] || spawnAgentWin(m.id);
@@ -243,7 +271,7 @@ function agentEvent(m) {
       it.innerHTML = `<b>${esc(m.title)}</b>${m.detail ? `<span>${esc(m.detail)}</span>` : ''}`;
       if (m.url) { it.dataset.hit = 'btn'; it.onclick = () => openWeb(m.url, m.compose ? 'Gmail' : m.title, true); }
       $c('.aw-list').appendChild(it);
-      $c('.aw-list').scrollTop = 1e6;
+      $c('.aw-scroll').scrollTop = 1e6;
       break;
     }
     case 'draft': typeOut($c('.aw-draft'), m.text); break;
@@ -255,7 +283,7 @@ function agentEvent(m) {
       $c('.aw-label').textContent = 'Waiting for your answer'; $c('.aw-bar').classList.remove('indef');
       break;
     }
-    case 'note': { const n = $c('.aw-foot'); n.textContent = m.text; n.className = 'aw-foot note'; break; }
+    case 'note': { const o = $c('.aw-out'); o.innerHTML = md(m.text); o.classList.add('on'); mdLinks(o); $c('.aw-scroll').scrollTop = 1e6; break; }
     case 'confirm': {
       const f = $c('.aw-foot'); f.className = 'aw-foot confirm'; f.dataset.hit = 'btn';
       f.innerHTML = `Say “${esc(m.phrase)}”${m.what ? `<small>${esc(m.what)}</small>` : ''}`;
@@ -841,7 +869,7 @@ const fsy = new OneEuro(1.0, 0.02);
 const localS = { v: 0, want: 0, t: 0, run: false, last: 0, el: null };
 function scrollVel(v, release) {
   if (inWeb(P.x, P.y)) { wsSend({ type: 'panel_scrollv', wid: web.id, x: Math.round(P.x - web.rect.x), y: Math.round(P.y - web.rect.y), v: Math.round(release ? localS.want : v) }); if (!release) localS.want = v; return; }
-  if (!localS.run) localS.el = document.elementFromPoint(P.x, P.y)?.closest('.body, .list');
+  if (!localS.run) localS.el = document.elementFromPoint(P.x, P.y)?.closest('.body, .list, .aw-scroll');
   if (!localS.el) return;
   if (!release) { localS.want = v; localS.t = performance.now(); }
   if (localS.run) return;
