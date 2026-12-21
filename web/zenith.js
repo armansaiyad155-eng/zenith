@@ -857,9 +857,24 @@ let tipOff = null; // fingertip offset from the palm, in screen px
 let holdAt = null, liveOn = false;
 let pinching = false, hoverEl = null, palmSince = 0, fistSince = 0, gestureCool = 0, dragCard = null, dragOff = null;
 
+// Pick a real webcam: skip virtual cameras (OBS, Snap, Camo, etc.) that can come first in the list.
+const VIRTUAL_CAM = /obs|virtual|snap camera|camo|mmhmm|ndi|xsplit|manycam|epoccam|droidcam|continuity|desk view|iphone/i;
+async function camConstraints() {
+  const base = { width: 1280, height: 720 };
+  try {
+    let devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    if (devs.length && !devs.some(d => d.label)) { // labels are empty until permission is granted once
+      const t = await navigator.mediaDevices.getUserMedia({ video: true }); t.getTracks().forEach(x => x.stop());
+      devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    }
+    const real = devs.find(d => /facetime|built-in|integrated/i.test(d.label)) || devs.find(d => !VIRTUAL_CAM.test(d.label));
+    if (real) { report('camera device:', real.label); return { ...base, deviceId: { exact: real.deviceId } }; }
+  } catch (e) { report('camera pick failed', e && e.message); }
+  return { ...base, facingMode: 'user' };
+}
 async function restartCamera() {
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' } });
+    const stream = await navigator.mediaDevices.getUserMedia({ video: await camConstraints() });
     $('cam').srcObject = stream; await $('cam').play();
     stream.getVideoTracks()[0].onended = () => setTimeout(restartCamera, 1000);
     report('camera restarted');
@@ -870,7 +885,7 @@ async function initCamera() {
   try {
     let stream, lastErr;
     for (let i = 0; i < 6 && !stream; i++) { // the camera can still be held for a moment by a closing app: retry
-      try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' } }); }
+      try { stream = await navigator.mediaDevices.getUserMedia({ video: await camConstraints() }); }
       catch (err) { lastErr = err; if (err && err.name === 'NotAllowedError') break; await sleep(1500); }
     }
     if (!stream) throw lastErr;

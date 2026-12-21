@@ -18,6 +18,8 @@
 14. **Timers survive restarts**, play a chime and show a Mac notification (seen even when Zenith is hidden). A timer that came due while Zenith was off is announced at launch.
 15. **Dark-room check**: if the camera is too dark to see, Zenith says so straight away instead of guessing.
 
+- Camera: always uses the real webcam (FaceTime HD), skipping OBS and other virtual cameras.
+
 ## Round 14 (19 Dec) — reliability
 
 - "Zenith" no longer goes deaf: the wake word stayed ignored while Claude was answering a request you'd started by palm, space or a bare "Zenith", and after every command it waited for Claude to fully finish. Now the mic is free again the moment you stop talking.
