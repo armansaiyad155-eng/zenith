@@ -25,6 +25,7 @@ sys.path.insert(0, HERE)
 import brain as brain_mod
 import fast  # noqa: E402
 import extras  # noqa: E402
+import recorder as recorder_mod  # noqa: E402
 import agents as agents_mod
 import spotify as spotify_mod
 import stt_apple
@@ -956,6 +957,12 @@ async def run_extra(a):
         await say(f"Auto mode: Haiku for quick things, Sonnet for harder ones{'. Last answer used ' + last if last else ''}."
                   if mode == "auto" else f"I'm on {extras.MODELS[mode][1]}.")
         return True
+    if kind == "record_stop":
+        if not RECORDER.active():
+            await say("I'm not recording right now.")
+            return True
+        RECORDER.stop()
+        return False
     if kind == "tour":
         await send({"type": "tour"})
         await say("Here's a quick tour. Say Zenith anywhere in a sentence. After I answer, just keep talking for a few "
@@ -983,6 +990,24 @@ async def show_calendar(offset, speak=True):
     if speak:
         await say(extras.say_events(evs, when))
 
+
+async def on_recording(kind, detail):
+    """The recorder started, saved a video, or failed."""
+    await send({"type": "recording", "state": kind, "name": os.path.basename(detail) if kind == "saved" else ""})
+    if kind == "saved":
+        await send({"type": "ack", "icon": "●", "text": "Recording saved"})
+        await say("Recording saved. It's in your Movies folder, under Zenith.")
+        await emit({"type": "done"})
+    elif kind == "error":
+        if re.search(r"declined|permission|not authori[sz]ed|TCC", detail, re.I):
+            cu.ask_permission("screen")
+            await say("I need Screen Recording permission first. Turn on Zenith in the window I opened, then restart me.")
+        else:
+            await say("The recording didn't work. Please try again.")
+        await emit({"type": "done"})
+
+
+RECORDER = recorder_mod.Recorder(on_recording, log)
 
 ROUTINE_RAN = {}  # routine id -> date it last ran on its schedule
 
@@ -1427,6 +1452,14 @@ async def ws_handler(req):
             elif t == "onboarded":  # setup finished
                 nm = brain_mod.settings().get("name") or ""
                 await emit({"type": "say", "text": f"All set{', ' + nm if nm else ''}. Say Zenith whenever you need me."})
+            elif t == "rec_go":  # countdown over: record with the choices from settings
+                s = brain_mod.settings()
+                RECORDER.start("screen" if s.get("rec_area") == "screen" else "window", s.get("rec_mic", True),
+                               lambda: main_webview().window())
+            elif t == "rec_stop":
+                RECORDER.stop()
+            elif t == "rec_show":
+                recorder_mod.reveal(m.get("name"))
             elif t == "routine_run":
                 r = next((x for x in extras.load_routines() if x["id"] == m.get("id")), None)
                 if r:
@@ -1566,6 +1599,10 @@ async def api_routines(req):
     return web.json_response(extras.load_routines())
 
 
+async def api_recordings(req):
+    return web.json_response({"active": RECORDER.active(), "items": recorder_mod.recent()})
+
+
 async def api_calendar_test(req):
     evs, err = await extras.calendar_day(0)
     if err == "none":
@@ -1669,6 +1706,7 @@ async def start_server(port):
     app.router.add_route("*", "/api/settings", api_settings)
     app.router.add_route("*", "/api/routines", api_routines)
     app.router.add_get("/api/calendar_test", api_calendar_test)
+    app.router.add_get("/api/recordings", api_recordings)
     app.router.add_get("/api/signins", api_signins)
     app.router.add_post("/api/log", api_log)
     app.router.add_static("/web", WEB)

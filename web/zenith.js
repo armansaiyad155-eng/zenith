@@ -671,6 +671,7 @@ function connect() {
       case 'health_toggle': $('health').classList.toggle('hide'); break;
       case 'reopen': reopenLast(); break;
       case 'tour': showTour(); break;
+      case 'recording': onRecording(m); break;
     }
   };
   ws.onclose = () => setTimeout(connect, 1000);
@@ -1205,9 +1206,10 @@ const OB_LEN = [
 ];
 let ob = null;  // { step, s: settings, signins, away }
 const postSettings = async (o) => (await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(o) })).json();
-async function startOnboarding() {
+async function startOnboarding(fresh) {  // fresh: for a recording, look like a first launch (empty name)
   const s = await (await fetch('/api/settings')).json();
-  ob = { step: 0, s, signins: {} };
+  if (fresh) s.name = '';
+  ob = { step: 0, s, signins: {}, fresh };
   let el = $('onboard');
   if (!el) { el = document.createElement('div'); el.id = 'onboard'; document.body.appendChild(el); }
   el.className = 'show';
@@ -1353,7 +1355,7 @@ function showTour() {
 }
 
 // ---------------- settings panel ("Zenith, open settings") with model selector and routines ----------------
-const ST_TABS = [['general', 'General'], ['voice', 'Voice'], ['brain', 'Brain'], ['listening', 'Listening'], ['calendar', 'Calendar'], ['routines', 'Routines']];
+const ST_TABS = [['general', 'General'], ['voice', 'Voice'], ['brain', 'Brain'], ['listening', 'Listening'], ['calendar', 'Calendar'], ['routines', 'Routines'], ['record', 'Record screen']];
 const ST_MODELS = [
   { id: 'auto', name: 'Auto', tag: 'Recommended', sub: 'Haiku for quick things, Sonnet when it gets harder. Fast and sharp.' },
   { id: 'fast', name: 'Haiku', tag: 'Fastest', sub: 'Answers in about a second. Everyday questions and commands.' },
@@ -1369,8 +1371,8 @@ const ST_VOICES = [
 const ST_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 let st = null;  // { tab, s, routines, dirty }
 async function openSettings(tab) {
-  const [s, routines] = await Promise.all([fetch('/api/settings').then((r) => r.json()), fetch('/api/routines').then((r) => r.json())]);
-  st = { tab: ST_TABS.some((t) => t[0] === tab) ? tab : (st?.tab || 'general'), s, routines, dirty: false };
+  const [s, routines, rec] = await Promise.all(['settings', 'routines', 'recordings'].map((u) => fetch('/api/' + u).then((r) => r.json())));
+  st = { tab: ST_TABS.some((t) => t[0] === tab) ? tab : (st?.tab || 'general'), s, routines, rec, dirty: false };
   let el = $('settings');
   if (!el) { el = document.createElement('div'); el.id = 'settings'; document.body.appendChild(el); }
   el.className = 'show';
@@ -1418,6 +1420,16 @@ function renderSettings() {
       <label class="st-field"><b>Secret iCal address</b><input id="stIcs" value="${esc(s.calendar_ics || '')}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"></label>
       <div class="st-actions"><b class="st-btn" data-hit="btn" data-act="ics">Save and test</b><b class="st-btn" data-hit="btn" data-act="gcal">Open Google Calendar settings</b></div><div class="st-p" id="stIcsOut"></div>
       ${stToggle('brief_auto', 'Keep the morning brief ready', 'Fetch weather and calendar every 20 minutes so “brief me” is instant', s.brief_auto !== false)}`;
+  } else if (st.tab === 'record') {
+    const seg = (k, cur, opts) => `<div class="st-seg">${opts.map(([v, n]) => `<b data-hit="btn" data-rec="${k}" data-v="${v}" class="${cur === v ? 'sel' : ''}">${n}</b>`).join('')}</div>`;
+    const pick = (v, n, sub) => `<div class="st-card${(s.rec_start || 'main') === v ? ' sel' : ''}" data-hit="btn" data-rec="rec_start" data-v="${v}"><b>${n}</b><span>${sub}</span></div>`;
+    body = `<h2>Record screen</h2><p class="st-p">Records video with Zenith's voice. A 3-2-1 countdown runs first and isn't in the video.</p>
+      <div class="st-label">Start from</div><div class="st-grid two">${pick('onboarding', 'Onboarding', 'The welcome setup, as on a first launch')}${pick('main', 'Main page', 'A clean screen with all the icons')}</div>
+      <div class="st-label">Record</div>${seg('rec_area', s.rec_area || 'window', [['window', 'Zenith window'], ['screen', 'Whole screen']])}
+      ${stToggle('rec_mic', 'Record my voice too', 'Uses your microphone. Headphones avoid an echo of Zenith’s voice', s.rec_mic !== false)}
+      <div class="st-actions">${st.rec.active ? '<b class="st-btn rec" data-hit="btn" data-act="recstop">■ Stop recording</b>' : '<b class="st-btn rec" data-hit="btn" data-act="recgo">● Start recording</b>'}</div>
+      <p class="st-p dim">To stop: say “Zenith, stop recording” or click the red pill at the top of your screen. The pill isn't in the video.</p>
+      ${st.rec.items.length ? '<div class="st-label">Recent, in Movies → Zenith</div>' + st.rec.items.map((r) => `<div class="st-row"><div><b>${esc(r.name.replace(/\.mp4$/, ''))}</b><span>${r.mb} MB</span></div><b class="st-mini" data-hit="btn" data-recshow="${esc(r.name)}">Show in Finder</b></div>`).join('') : ''}`;
   } else {
     body = `<h2>Routines</h2><p class="st-p">Say a phrase (or set a time) and Zenith runs the steps in order. A step is anything you'd say to Zenith; “say …” speaks, “wait 5” pauses.</p>
       <div class="st-routines">${st.routines.map((r, i) => `<div class="st-rt${r.enabled === false ? ' off' : ''}" data-i="${i}">
@@ -1440,10 +1452,14 @@ function renderSettings() {
   q('[data-len]').forEach((b) => (b.onclick = async () => { await stSave({ answer_length: b.dataset.len }); renderSettings(); }));
   q('[data-voice]').forEach((b) => (b.onclick = async () => { await stSave({ voice: b.dataset.voice }); wsSend({ type: 'voice_preview', voice: b.dataset.voice }); renderSettings(); }));
   q('[data-mode]').forEach((b) => (b.onclick = async () => { await stSave({ model_mode: b.dataset.mode }); renderSettings(); }));
+  q('[data-rec]').forEach((b) => (b.onclick = async () => { await stSave({ [b.dataset.rec]: b.dataset.v }); if (st) renderSettings(); }));
+  q('[data-recshow]').forEach((b) => (b.onclick = () => wsSend({ type: 'rec_show', name: b.dataset.recshow })));
   const name = $('stName'); if (name) name.onchange = () => name.value.trim() && stSave({ name: name.value.trim() });
   const sp = $('stSpeed'); if (sp) { sp.oninput = () => ($('stSpeedV').textContent = Number(sp.value).toFixed(2) + '×'); sp.onchange = () => stSave({ speed: Number(sp.value) }); }
   q('[data-act]').forEach((b) => (b.onclick = async () => {
     const a = b.dataset.act;
+    if (a === 'recgo') beginRecording(st.s.rec_start || 'main');
+    if (a === 'recstop') { closeSettings(); wsSend({ type: 'rec_stop' }); }
     if (a === 'memory') { closeSettings(); ask('what do you remember about me'); }
     if (a === 'tour') { closeSettings(); showTour(); }
     if (a === 'setup') { closeSettings(); startOnboarding(); }
@@ -1468,3 +1484,23 @@ function renderSettings() {
   });
 }
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && st) closeSettings(); if ((e.metaKey) && e.key === ',') { e.preventDefault(); st ? closeSettings() : openSettings(''); } });
+
+// ---------------- screen recording: set the scene, count down, then the Mac app records ----------------
+let recPending = false;
+async function beginRecording(from) {
+  if (recPending) return;
+  recPending = true;
+  closeSettings(); closeAll(); closeAllWebs();
+  if (from === 'onboarding') await startOnboarding(true); else endOnboarding();
+  const el = document.createElement('div'); el.id = 'recCount'; document.body.appendChild(el);
+  for (const n of [3, 2, 1]) { el.innerHTML = `<b>${n}</b>`; await sleep(900); }
+  el.remove();
+  await sleep(150);  // let the last number leave the screen before the first frame
+  wsSend({ type: 'rec_go' });
+}
+function endOnboarding() { if (!ob) return; $('onboard').classList.remove('show', 'away'); $('obDone')?.classList.remove('show'); ob = null; }
+function onRecording(m) {
+  recPending = false;
+  if (m.state !== 'started' && ob?.fresh) endOnboarding();  // the setup was only up for the video
+  if (st && st.tab === 'record') openSettings('record');
+}

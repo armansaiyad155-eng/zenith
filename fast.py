@@ -77,6 +77,10 @@ def match(text, panel_open):
     # ---- batch B/C instant commands: undo, settings, models, brief, calendar, timers, to-dos, maths ----
     if re.fullmatch(r"undo(?: that| it| the last (?:thing|one|action))?|take (?:that|it) back|revert(?: that)?|put (?:it|that) back", t):
         return [("undo",)]
+    if re.fullmatch(r"(?:stop|end|finish)(?: the| my)?(?: screen)? record(?:ing)?(?: (?:my |the )?screen)?", t):
+        return [("record_stop",)]
+    if re.fullmatch(r"(?:open |show |start |begin )?(?:the |a |my )?(?:screen )?record(?:ing|er)?(?: (?:my |the |your )?screen)?(?: settings)?", t):
+        return [("ui", {"type": "settings_open", "tab": "record"})]
     m = re.fullmatch(r"(?:open|show|bring up|pull up|go to)(?: me)? (?:the |my |your |zenith(?:'s)? )?(settings|preferences|setting|"
                      r"control panel|routines?(?: panel| settings)?|model (?:selector|picker|settings)|voice settings)", t)
     if m:

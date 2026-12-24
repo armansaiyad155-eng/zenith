@@ -455,3 +455,9 @@ body.follow #wave { filter: drop-shadow(0 0 10px rgba(120,255,226,.55)); }
 .st-days { display: flex; gap: 4px; } .st-days i { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 11px; background: rgba(255,255,255,.07); cursor: pointer; }
 .st-days i.on { background: #5ac8fa; color: #000; font-weight: 700; }
 .st-when input.empty { opacity: .35; }
+
+/* ---------- screen recording ---------- */
+.st-grid.two { grid-template-columns: 1fr 1fr; }
+.st-btn.rec { background: #c8232a; } .st-btn.rec:hover, .st-btn.rec.hover { background: #e0333a; }
+#recCount { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; pointer-events: none; }
+#recCount b { font-size: 140px; font-weight: 700; text-shadow: 0 6px 40px rgba(0,0,0,.7); animation: cardIn .4s var(--ease) both; }

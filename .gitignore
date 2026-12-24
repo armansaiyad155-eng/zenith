@@ -3,3 +3,4 @@ __pycache__/
 .DS_Store
 stt/zenith-stt
 .venv/
+rec/zenith-rec

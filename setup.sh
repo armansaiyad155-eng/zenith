@@ -27,6 +27,10 @@ echo "→ Apple speech helper"
 (cd stt && swiftc -O -parse-as-library main.swift -o zenith-stt) \
   || echo "  (skipped: needs macOS 26 + Xcode tools; Zenith falls back to Whisper)"
 
+echo "→ Screen recorder"
+(cd rec && swiftc -O -swift-version 5 main.swift -o zenith-rec) \
+  || echo "  (skipped: needs macOS 15 + Xcode tools; screen recording won't work)"
+
 if [ ! -f "$DATA/settings.json" ]; then
   read -r -p "What should Zenith call you? " NAME
   printf '{\n  "name": "%s"\n}\n' "${NAME//\"/}" > "$DATA/settings.json"

@@ -1,5 +1,14 @@
 # Zenith — features and changes
 
+## Round 17 (24 Dec) — screen recording
+
+- **Record screen**: say "Zenith, record screen", or open Settings → Record screen.
+  - Start from **Onboarding** (the welcome setup, with an empty name as on a first launch) or the **Main page** (a clean screen with all the icons).
+  - Record Zenith's window or the whole screen, with Zenith's voice and, if you want, your own.
+  - A 3-2-1 countdown runs before the video begins.
+  - Stop with "Zenith, stop recording" or the red pill at the top of the screen. The pill is never in the video.
+  - Videos are saved in Movies → Zenith (H.264, about 90 MB a minute). Quitting mid-recording still saves the video.
+
 ## Round 16 (21 Dec) — batches B and C
 
 **Speed**
