@@ -194,10 +194,14 @@ class Spotify:
                 break
         log("spotify DRM:", await self.js(loop, "String(WebKitMediaKeys.isTypeSupported('com.apple.fps.1_0','audio/mp4'))"))
 
+    playing = False  # as last seen: is music coming out of the speakers?
+
     async def state(self):
         loop = asyncio.get_running_loop()
         try:
-            return json.loads(await asyncio.wait_for(self.js(loop, STATE_JS), 3))
+            st = json.loads(await asyncio.wait_for(self.js(loop, STATE_JS), 3))
+            self.playing = bool(st.get("playing"))
+            return st
         except Exception:
             return {"ready": False}
 
@@ -295,6 +299,9 @@ class Spotify:
     async def control(self, which):
         loop = asyncio.get_running_loop()
         try:
-            return await asyncio.wait_for(self.js(loop, control_js(which)), 3)
+            r = await asyncio.wait_for(self.js(loop, control_js(which)), 3)
+            if r == "ok":
+                self.playing = not self.playing if which == "play" else True
+            return r
         except Exception:
             return "none"

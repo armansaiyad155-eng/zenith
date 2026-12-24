@@ -31,6 +31,10 @@ echo "→ Screen recorder"
 (cd rec && swiftc -O -swift-version 5 main.swift -o zenith-rec) \
   || echo "  (skipped: needs macOS 15 + Xcode tools; screen recording won't work)"
 
+echo "→ Music-proof microphone"
+(cd mic && swiftc -O -swift-version 5 main.swift -o zenith-mic) \
+  || echo "  (skipped: needs macOS 14 + Xcode tools; Zenith hears less well over music)"
+
 if [ ! -f "$DATA/settings.json" ]; then
   read -r -p "What should Zenith call you? " NAME
   printf '{\n  "name": "%s"\n}\n' "${NAME//\"/}" > "$DATA/settings.json"

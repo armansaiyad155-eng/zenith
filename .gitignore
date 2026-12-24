@@ -4,3 +4,4 @@ __pycache__/
 stt/zenith-stt
 .venv/
 rec/zenith-rec
+mic/zenith-mic

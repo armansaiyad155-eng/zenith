@@ -230,6 +230,17 @@ def match(text, panel_open):
     m = re.fullmatch(r"play (?:my |the )?(.+?)(?: playlist| album)?(?: on spotify)?", t)
     if m and m.group(1) not in ("it", "that", "this", "something"):
         return [("spotify", "play_name", m.group(1))]
+    m = re.fullmatch(r"(?:switch|changed?|swap|go|move)(?: it| the music)?(?: to)?(?: the| my)? playlist(?: to|,)? (.+)", t)
+    if m:
+        return [("spotify", "play_name", m.group(1))]
+    V = r"(?:the |my )?(?:system |mac |computer |sound )?(?:volume|sound)(?: level)?"
+    m = re.fullmatch(rf"(?:please )?(?:set|put|turn|change|make|reduce|lower|decrease|increase|raise|bring)(?: (?:up|down))? {V}(?: (?:up|down))?"
+                     rf" (?:to|at) (\d{{1,3}})(?: ?percent| ?%)?", t.rstrip(" ,"))
+    if m:
+        return [("osa", f"set volume output volume {min(100, int(m.group(1)))}")]
+    m = re.fullmatch(rf"(?:please )?(?:(reduce|lower|decrease|turn down|bring down)|(increase|raise|turn up|bring up)) {V}(?: a (?:bit|little))?", t.rstrip(" ,"))
+    if m:
+        return [("osa", f"set volume output volume ((output volume of (get volume settings)) {'-' if m.group(1) else '+'} 15)")]
     m = re.fullmatch(r"(?:turn (?:the )?volume (up|down)|volume (up|down)|(louder)|(quieter|softer))", t)
     if m:
         up = bool(m.group(1) == "up" or m.group(2) == "up" or m.group(3))

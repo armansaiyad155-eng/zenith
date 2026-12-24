@@ -1,5 +1,14 @@
 # Zenith — features and changes
 
+## Round 18 (24 Dec) — music and your name
+
+- **Music pauses the moment you say "Zenith"**, also when you say the whole command in one breath. It resumes after the answer. "Zenith, stop" leaves it paused.
+- **Hears you over music**: while a song plays, Zenith listens through a mic with the speakers' sound removed, so lyrics are never taken for you. Off while a screen recording includes your voice.
+- Words from the song before "Zenith" are no longer added to your command, and lyrics can't count as a follow-up.
+- **Your name is used rarely**: at most once in 20 minutes in Claude's answers, instead of after every sentence.
+- Instant: "reduce the volume to 50%", "turn the volume down a bit", "change to playlist …".
+- The volume shown on screen is always the new level.
+
 ## Round 17 (24 Dec) — screen recording
 
 - **Record screen**: say "Zenith, record screen", or open Settings → Record screen.

@@ -1,5 +1,7 @@
 """Native audio for Zenith: microphone capture with voice-activity detection, and speech playback.
 Runs in Python (not the web page), so WebKit's autoplay and gesture rules can't silence it."""
+import os
+import subprocess
 import threading
 import time
 
@@ -7,6 +9,7 @@ import numpy as np
 import sounddevice as sd
 
 SR_IN = 16000
+CLEAN_BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mic", "zenith-mic")
 
 
 class Player:
@@ -92,10 +95,45 @@ class Mic:
         self.keep = int(keep_s * SR_IN / 800) + 1
         self.lock = threading.Lock()
         self.stream = None
+        self.clean = None      # zenith-mic, running while music plays
+        self.clean_at = 0.0    # when it last gave us sound
 
     def _cb(self, indata, frames, t, status):
+        if time.time() - self.clean_at > 0.5:  # otherwise the music-free mic is feeding us
+            self._push(indata[:, 0].copy())
+
+    def set_clean(self, on):
+        """Music is on: listen through a mic with the speakers' sound removed. If it fails, the plain one carries on."""
+        running = self.clean is not None and self.clean.poll() is None
+        if on and not running and os.path.exists(CLEAN_BIN):
+            self.clean = subprocess.Popen([CLEAN_BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL, bufsize=0)
+            threading.Thread(target=self._read_clean, args=(self.clean,), daemon=True).start()
+            return True
+        if not on and running:
+            self.clean.stdin.close()  # it leaves when its input closes
+            self.clean = None
+            return True
+        return False
+
+    def _read_clean(self, p):
+        buf = b""
+        while True:
+            d = p.stdout.read(3200)
+            if not d:
+                break
+            if p is not self.clean:
+                continue
+            buf += d
+            while len(buf) >= 3200:
+                self.clean_at = time.time()
+                self._push(np.frombuffer(buf[:3200], dtype=np.float32).copy())
+                buf = buf[3200:]
+        p.wait()
+
+    def _push(self, block):
         with self.lock:
-            self.blocks.append((self.n, indata[:, 0].copy()))
+            self.blocks.append((self.n, block))
             self.n += 1
             if len(self.blocks) > self.keep:
                 del self.blocks[: len(self.blocks) - self.keep]

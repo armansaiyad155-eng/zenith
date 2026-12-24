@@ -57,9 +57,27 @@ async def send(ev):
             sockets.discard(ws)
 
 
+NAME_AT = [0.0]  # when Claude's answers last used your name
+
+
+def less_name(text, may_keep):
+    """Your name at the end of every sentence gets awkward: Claude's answers may use it once in 20 minutes."""
+    out = extras.drop_name(text, brain_mod.settings().get("name") or "")
+    if out == text:
+        return text
+    if may_keep and time.time() - NAME_AT[0] > 20 * 60:
+        NAME_AT[0] = time.time()
+        return text
+    return out
+
+
 async def emit(ev):
     """Events from the brain. Speech is queued so audio plays in order."""
     t = ev["type"]
+    if t in ("speak", "caption", "agent_say"):
+        ev = dict(ev, text=less_name(ev["text"], t == "speak"))
+        if not ev["text"]:
+            return
     if t in ("speak", "say") and LIVE["task"]:
         LIVE["said"] = (LIVE.get("said", []) + [ev["text"]])[-6:]  # recap for when the live session refreshes
     if t == "agent_say":  # a window wants to talk: wait until Zenith is free, never talk over the conversation
@@ -293,7 +311,7 @@ def echo_like(text):
 
 def follow_open():
     if not FOLLOW["armed"] or PLAYER.busy() or LISTENER.active or (BRAIN and BRAIN.lock.locked()) \
-            or not brain_mod.settings().get("follow_up", True):
+            or (SPOTIFY and SPOTIFY.playing) or not brain_mod.settings().get("follow_up", True):
         return False
     return time.time() - max(LAST_SPOKE[0], FOLLOW["armed"]) < FOLLOW_S
 
@@ -376,6 +394,8 @@ async def wake_round():
         apple = APPLE.ok() and not LISTEN_BUSY
         # just answered: a follow-up needs no "Zenith". Only a round that began after Zenith went quiet can take one,
         # so the tail of its own voice is never mistaken for you
+        if FOLLOW["armed"] and SPOTIFY is not None:
+            await SPOTIFY.state()  # is music on? lyrics must never pass for a follow-up
         follow = follow_open() and not speaking and time.time() - LAST_SPOKE[0] > 0.6
         follow_ok = follow
 
@@ -390,6 +410,10 @@ async def wake_round():
                 return
             WAKE.heard_at = time.time()
             hit["text"] = t
+            if SPOTIFY is not None and SPOTIFY.playing:
+                hit["music"] = True
+            if not hit["on"]:
+                hit["busy"] = PLAYER.busy() or BRAIN.lock.locked()
             if hit["on"] or own_name or said_by_zenith(t) or is_echo(t):
                 return
             if wake_match(t) is None:
@@ -421,6 +445,8 @@ async def wake_round():
         if audio is None or LISTENER.active or WAKE.cancelled:
             if apple:
                 APPLE.cancel()
+            if hit["on"]:
+                asyncio.create_task(unduck_music())
             return
         text = None
         if apple:
@@ -437,6 +463,10 @@ async def wake_round():
             rest = text.strip()  # a follow-up question, no name needed
             hit["follow"] = True
             FOLLOW["armed"] = 0.0
+        if rest is not None and hit.get("music") and not hit.get("follow"):
+            m = WAKE_RE.search(text)
+            if m:
+                rest = text[m.end():].strip()  # whatever came before the name was the song
         if not hit["on"] and (rest is None or is_echo(text) or said_by_zenith(text) or LISTEN_BUSY):
             return
         if rest is None:
@@ -444,13 +474,25 @@ async def wake_round():
         log("follow-up" if hit.get("follow") else "wake", repr(text))
         if rest.lower().strip(" .!") in ("stop", "cancel", "never mind", "nevermind", "shut up", "quiet", "be quiet"):
             await stop_all()
+            if hit.get("busy"):
+                asyncio.create_task(unduck_music())
+            else:  # Zenith was quiet, so "stop" means the music: leave it paused
+                await duck_music()
+                DUCKED[0] = False
             await send({"type": "status", "text": "READY"})
             return
         if rest:  # "Zenith, open YouTube" / "Zenith, weather": the command came with it
             if PLAYER.busy() or BRAIN.lock.locked():
                 await stop_all()
             await send({"type": "heard", "text": rest})
-            asyncio.create_task(handle(rest))
+
+            async def run(cmd=rest):
+                await duck_music()  # usually already paused by wake_now
+                try:
+                    await handle(cmd)
+                finally:
+                    await unduck_music()
+            asyncio.create_task(run())
             await asyncio.sleep(0.6)  # let the reply start; the loop itself pauses while Zenith speaks
         else:  # just "Zenith": no spoken "Yes?", the waveform simply starts listening for the command
             if not hit["on"]:
@@ -464,6 +506,7 @@ async def wake_now(t):
     """The name was just heard mid-sentence: cut Zenith off and show it's listening right away,
     before you've even finished talking."""
     log("wake (live)", repr(t))
+    asyncio.create_task(duck_music())  # the music stops the moment you say the name
     if PLAYER.busy() or BRAIN.lock.locked():
         await stop_all()
     await send({"type": "wake"})
@@ -729,11 +772,16 @@ def split_requests(text):
     return parts if len(parts) > 1 else [text]
 
 
+VOL_TASK = [None]  # the volume change under way, so its new level is read after it lands
+
+
 async def ack_for(actions):
     """What to flash for a command that doesn't speak (#7: never leave the user guessing)."""
     a = actions[-1]
     if a[0] == "osa" and "volume" in a[1]:
-        await asyncio.sleep(0.15)
+        await asyncio.sleep(0.05)
+        if VOL_TASK[0]:
+            await asyncio.wait([VOL_TASK[0]], timeout=2)
         r = await asyncio.to_thread(fast.subprocess.run, ["osascript", "-e", "get volume settings"], capture_output=True, text=True)
         m = re.search(r"output volume:(\d+).*output muted:(\w+)", r.stdout)
         if m:
@@ -788,7 +836,7 @@ async def run_fast(actions, t0, text, done=True):
                         fast.run_osa(f"set volume output volume {vol}")
                         fast.run_osa(f"set volume output muted {muted}")
                     push_undo(f"put the volume back to {vol} percent", undo)
-                asyncio.create_task(change())
+                VOL_TASK[0] = asyncio.create_task(change())
             else:
                 fast.run_osa(a[1])
         elif kind == "setting":
@@ -1116,6 +1164,29 @@ def pick_playlist(text, items):
     return None
 
 
+async def music_mic_loop():
+    """While music plays, listen through the mic that has the speakers' sound removed: "Zenith" is heard over any song."""
+    until, fails = 0.0, 0
+    while True:
+        await asyncio.sleep(1)
+        try:
+            if SPOTIFY is None:
+                continue
+            await SPOTIFY.state()
+            if SPOTIFY.playing or DUCKED[0]:
+                until = time.time() + 10  # not mid-command: it stays a little after the music stops
+            # it lowers the mic for everything else on the Mac, so not while your voice is being recorded
+            rec = RECORDER is not None and RECORDER.active() and brain_mod.settings().get("rec_mic", True)
+            on = time.time() < until and not rec and brain_mod.settings().get("wake_word", True)
+            if on and WAKE_MIC.clean is not None and WAKE_MIC.clean.poll() is not None:
+                fails += 1
+                await asyncio.sleep(min(60, 3 * fails))
+            if WAKE_MIC.set_clean(on):
+                log("music mic", "on" if on else "off")
+        except Exception as e:
+            log("music mic", repr(e))
+
+
 async def spotify_poll():
     """While music is on screen, keep the player card's song, art and progress live."""
     last = None
@@ -1129,25 +1200,28 @@ async def spotify_poll():
 
 
 DUCKED = [False]
+DUCK_LOCK = asyncio.Lock()  # a resume waits for a pause that is still on its way
 
 
 async def duck_music():
     """You're about to talk to Zenith: pause Spotify so it can hear you (it resumes when Zenith is done)."""
-    if SPOTIFY is None or DUCKED[0]:
-        return
-    try:
-        st = await asyncio.wait_for(SPOTIFY.state(), 1.5)
-        if st.get("playing") and await SPOTIFY.control("play") == "ok":
-            DUCKED[0] = True
-            log("music paused while you talk")
-    except Exception as e:
-        log("duck", e)
+    async with DUCK_LOCK:
+        if SPOTIFY is None or DUCKED[0]:
+            return
+        try:
+            st = await asyncio.wait_for(SPOTIFY.state(), 1.5)
+            if st.get("playing") and await SPOTIFY.control("play") == "ok":
+                DUCKED[0] = True
+                log("music paused while you talk")
+        except Exception as e:
+            log("duck", e)
 
 
 async def unduck_music():
     """Resume once Zenith has finished answering, unless you changed the music yourself in the meantime."""
-    if not DUCKED[0]:
-        return
+    async with DUCK_LOCK:
+        if not DUCKED[0]:
+            return
     for _ in range(1200):  # up to 2 minutes for a long answer
         await asyncio.sleep(0.1)
         if not DUCKED[0]:
@@ -1634,7 +1708,7 @@ async def screen_state():
     try:
         st = await asyncio.wait_for(SPOTIFY.state(), 1.0)
         if st.get("title"):
-            parts.append(f"music: {'playing' if st.get('playing') else 'paused'} '{st.get('title')}'"
+            parts.append(f"music: {'playing' if st.get('playing') or DUCKED[0] else 'paused'} '{st.get('title')}'"
                          + (f" by {st.get('artist')}" if st.get("artist") else "")
                          + (f" from playlist {spot_last().get('name')}" if spot_last().get("name") else ""))
         else:
@@ -1682,7 +1756,7 @@ async def start_server(port):
     brain_mod.clean_memory()
     BRAIN.on_panel_sites = lambda: list(PANEL.sites().values())
     BRAIN.on_undo = push_undo
-    for job in (follow_loop, routine_clock, brief_loop, health_loop):
+    for job in (follow_loop, routine_clock, brief_loop, health_loop, music_mic_loop):
         asyncio.create_task(job())
     asyncio.create_task(speaker())
     asyncio.create_task(meter())

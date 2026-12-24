@@ -611,6 +611,17 @@ def model_label(s=None):
     return "Auto" if mode == "auto" else MODELS.get(mode, MODELS["fast"])[1]
 
 
+def drop_name(text, name):
+    """'It's at 50 percent, Boss.' -> 'It's at 50 percent.' Only when it addresses you ("ask your boss" stays)."""
+    if not name.strip():
+        return text
+    n = re.escape(name.strip())
+    out = re.sub(rf"\s*,\s*{n}(?=\s*(?:[.!?,;:…—–]|$))", "", text, flags=re.I)
+    out = re.sub(rf"^((?:\w|')+(?: (?:\w|')+){{0,2}}) {n}(?=[.!?,]|$)", r"\1", out)  # "Got it Boss."
+    out = re.sub(rf"(^|[.!?]\s+){n}\s*[,!.:—–]\s*(\w?)", lambda m: m.group(1) + m.group(2).upper(), out)
+    return out
+
+
 # ---------------- spoken errors (#28) ----------------
 def friendly_error(text):
     t = (text or "").lower()
