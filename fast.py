@@ -156,7 +156,7 @@ def match(text, panel_open):
         return [("ui", {"type": "web", "url": url + urllib.parse.quote_plus(q.strip()), "title": title})]
 
     # open <app or site>
-    m = re.fullmatch(r"(?:open|launch|show|go to|pull up|bring up|start)(?: up)? (?:the |my )?(.+?)(?: app| website| site)?", t)
+    m = re.fullmatch(r"(?:open|launch|show|go to|pull up|bring up|start)(?: up)? (?:the |my )?(.+?)(?: app| application| website| site)?", t)
     if m:
         name = m.group(1).strip()
         if name in ("today", "to-do list", "to do list", "todo list", "todos", "to-dos", "tasks", "list"):
@@ -164,6 +164,9 @@ def match(text, panel_open):
         if name in ("music", "music player", "spotify player", "player", "song player"):
             return [("spotify", "show")]
         full = re.sub(r"^(?:open|launch|show|go to|pull up|bring up|start)(?: up)? (?:the |my )?", "", t).strip()
+        app = None if re.search(r"\b(?:website|site)$", t) else brain_mod.mac_app(full) or brain_mod.mac_app(name)
+        if app:
+            return [("app", app)]
         name = fuzzy_app(full) if fuzzy_app(full) != full else fuzzy_app(name)
         web = brain_mod.web_version(name)
         url = web[0] if web else SITES.get(name)

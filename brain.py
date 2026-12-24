@@ -135,6 +135,17 @@ def memory_prompt(recent=14):
     return out
 
 
+# these open as the real Mac app when it's installed ("cloud code" is how Claude Code is often heard)
+MAC_APPS = {k: "Claude" for k in ("claude", "claude code", "claude desktop", "cloud code", "clod code", "claud", "claud code")}
+
+
+def mac_app(name):
+    app = MAC_APPS.get(name.lower().strip().removesuffix(".app"))
+    if app and any(os.path.isdir(os.path.join(d, app + ".app")) for d in ("/Applications", os.path.expanduser("~/Applications"))):
+        return app
+    return None
+
+
 def web_version(name):
     n = name.lower().strip().removesuffix(".app")
     return WEB_APPS.get(n)
@@ -210,7 +221,7 @@ playlists." Do not use Apple Music.
 - Prefer the fast tools first: open_app, show_web, applescript (volume, Finder, system things), \
 and todo tools.
 - {name} wants everything to open INSIDE Zenith: open_app puts apps with a web version (VS Code = vscode.dev, \
-WhatsApp, Discord, Claude, Gmail...) in Zenith's panel. Use open_url (external browser) only if asked.
+WhatsApp, Discord, Gmail...) in Zenith's panel. The exception is Claude / Claude Code: always the Mac app, never claude.ai. Use open_url (external browser) only if asked.
 - Each message starts with the local [day time]; use it directly for time questions.
 - In the panel, use panel_act (click by text, type into fields) instead of screenshots and clicks: it is \
 instant. Use panel_act 'list' if unsure what's on the page. Fall back to screenshot+click only if it fails.
@@ -469,12 +480,12 @@ class Brain:
             await asyncio.sleep(min(10, float(args.get("seconds") or 1)))
             return ok("waited")
 
-        @tool("open_app", "Open an app. Apps that have a web version (VS Code, WhatsApp, Discord, Claude, Slack, "
+        @tool("open_app", "Open an app. Claude and Claude Code open as the Mac app. Apps that have a web version (VS Code, WhatsApp, Discord, Slack, "
               "Gmail, Drive, Docs, Sheets, Notion, Figma, Spotify, ChatGPT...) open INSIDE Zenith's panel. Set native=true "
               "only if the user explicitly asks for the desktop app.", {"name": str, "native": bool})
         async def open_app(args):
-            name = args["name"]
-            web = None if args.get("native") else web_version(name)
+            name = mac_app(args["name"]) or args["name"]
+            web = None if args.get("native") or mac_app(name) else web_version(name)
             if web:
                 url, wide = web
                 await emit({"type": "web", "url": url, "title": name, "wide": wide})

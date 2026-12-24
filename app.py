@@ -841,6 +841,8 @@ async def ack_for(actions):
             vol, muted = int(m.group(1)), m.group(2) == "true"
             return ("🔇", "Muted") if muted else ("🔈" if vol < 34 else "🔉" if vol < 67 else "🔊", f"{vol}%")
         return ("🔉", "Volume")
+    if a[0] == "app":
+        return ("↗", f"Opened {a[1]}")
     if a[0] == "spotify":
         return {"pause": ("⏸", "Paused"), "play": ("▶", "Playing"), "next": ("⏭", "Next song"),
                 "prev": ("⏮", "Previous song")}.get(a[1])
@@ -892,6 +894,8 @@ async def run_fast(actions, t0, text, done=True):
                 VOL_TASK[0] = asyncio.create_task(change())
             else:
                 fast.run_osa(a[1])
+        elif kind == "app":  # a real Mac app
+            await asyncio.to_thread(fast.subprocess.run, ["open", "-a", a[1]], capture_output=True)
         elif kind == "setting":
             old = brain_mod.settings().get(a[1])
             brain_mod.save_settings({a[1]: a[2]})
@@ -1692,7 +1696,8 @@ async def api_music(req):
 async def api_open(req):
     m = await req.json()
     if m.get("app"):
-        await asyncio.to_thread(cu.subprocess.run, ["open", "-a", m["app"]])
+        r = await asyncio.to_thread(cu.subprocess.run, ["open", "-a", m["app"]], capture_output=True)
+        return web.json_response({"ok": r.returncode == 0})
     elif m.get("url"):
         await asyncio.to_thread(cu.subprocess.run, ["open", m["url"]])
     return web.json_response({"ok": True})

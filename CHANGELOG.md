@@ -8,6 +8,7 @@
 - "Zenith" with a pause before the command stays in the same listen. "Zenith" and then nothing: it goes quiet.
 - A raised palm no longer pauses the music until you actually speak.
 - While Zenith thinks or talks it listens with its own voice removed, and a plain "stop" is enough.
+- **Claude opens the Mac app**, not claude.ai: the icon, "open Claude" and "open Claude Code". "Open Claude website" still opens the site.
 - The name is recognized in more of the ways it gets misheard.
 
 ## Round 18 (24 Dec) — music and your name

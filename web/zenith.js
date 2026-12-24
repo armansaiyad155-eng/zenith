@@ -19,7 +19,7 @@ const LEFT = [
 const RIGHT = [
   { name: 'GitHub', icon: 'github', url: 'https://github.com' },
   { name: 'Gmail', icon: 'mail', url: 'https://mail.google.com' },
-  { name: 'Claude', icon: 'claude', url: 'https://claude.ai', full: true },
+  { name: 'Claude', icon: 'claude', app: 'Claude', url: 'https://claude.ai', full: true },
   { name: 'Drive', icon: 'google-drive', url: 'https://drive.google.com', full: true },
   { name: 'VS Code', icon: 'visual-studio-code', url: 'https://vscode.dev', full: true, wide: true },
   { name: 'Today', icon: null, card: 'today' },
@@ -42,13 +42,15 @@ buildRail($('railR'), RIGHT);
 async function launch(it, el) {
   if (it.card === 'today') return toggleToday();
   if (it.card === 'spotify') { wsSend({ type: 'spotify_ctl', cmd: 'open' }); return; }  // player if music is on, else your playlists
-  if (it.url) return openWeb(it.url, it.name, it.wide);
+  if (it.url && !it.app) return openWeb(it.url, it.name, it.wide);
   const img = el.querySelector('img');
   $('launchImg').src = img ? img.src : '';
   const L = $('launch');
   L.classList.remove('go'); void L.offsetWidth; L.classList.add('go');
   await sleep(450);
-  fetch('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(it.app ? { app: it.app } : { url: it.url }) });
+  const r = await fetch('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(it.app ? { app: it.app } : { url: it.url }) })
+    .then((x) => x.json()).catch(() => ({ ok: false }));
+  if (it.app && !r.ok && it.url) openWeb(it.url, it.name, it.wide);  // the Mac app isn't installed: its website
 }
 
 // ---------------- cards ----------------
