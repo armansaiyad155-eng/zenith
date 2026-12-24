@@ -188,6 +188,7 @@ class Listener:
         voiced = 0.0  # seconds of speech heard: a cough or click doesn't count as having spoken
         start = last_voice = time.time()
         noise = [0.001]
+        recent = []  # loudness of the last few seconds
         self._end.clear()
         self.cancelled = False
         self.active = True
@@ -234,7 +235,9 @@ class Listener:
                     self.level = rms
                     now = time.time()
                     thresh = max(floor, np.median(noise) * 3.5)  # this mic is quiet: noise ~0.0006, speech ~0.005-0.1
-                    if rms > thresh:
+                    recent.append(rms)
+                    del recent[:-80]
+                    if rms > thresh and rms > 0.1 * max(recent):  # far below your voice is the room, not you
                         voiced += len(new) / SR_IN
                         last_voice = now
                         if voiced > min_voiced:
@@ -246,11 +249,14 @@ class Listener:
                         if now - start > 60:
                             break
                         continue
-                    if self.end_after and not manual and now - self.heard_at > self.end_after \
-                            and (now - last_voice > min(self.end_after, 0.7) or now - self.heard_at > self.end_after + 1.2):
-                        break  # the recognizer's words (not room noise) decide when you're done
-                    if spoke and not self.end_after and now - last_voice > end_silence_s:
+                    # done when you've been quiet long enough. The recognizer's words lag about a second behind your
+                    # voice, so real silence decides; in a noisy room its words do
+                    if self.end_after and not manual and (now - last_voice > self.end_after
+                                                          or now - self.heard_at > self.end_after + 1.2):
                         break
+                    if spoke and not self.end_after and (now - last_voice > end_silence_s
+                                                         or self.heard_at and now - self.heard_at > 2.0):
+                        break  # quiet, or only room noise since the last words
                     if not spoke and not self.end_after and now - start > no_speech_s:
                         break
                     if now - start > max_s:

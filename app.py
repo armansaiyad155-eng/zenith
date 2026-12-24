@@ -311,7 +311,7 @@ def echo_like(text):
 
 def follow_open():
     if not FOLLOW["armed"] or PLAYER.busy() or LISTENER.active or (BRAIN and BRAIN.lock.locked()) \
-            or (SPOTIFY and SPOTIFY.playing) or not brain_mod.settings().get("follow_up", True):
+            or (SPOTIFY and SPOTIFY.playing) or not brain_mod.settings().get("follow_up", False):
         return False
     return time.time() - max(LAST_SPOKE[0], FOLLOW["armed"]) < FOLLOW_S
 
@@ -329,7 +329,7 @@ async def follow_loop():
 
 
 WAKE_RE = None
-START_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:seen\s+it|scene\s+it|seenith|seen\s+if|sin\s+it|zen|zane\s+it|senate|xena|zenna|seneth)\b[\s,.!?:-]*", re.I)
+START_RE = re.compile(r"^\W*(?:he's\s+in\s+it|(?:hey|hi|ok|okay)[\s,]+in\s+it)\b[\s,.!?:-]*|^\W*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:seen\s+it|scene\s+it|seenith|seen\s+if|sin\s+it|zen|zane\s+it|senate|xena|zenna|seneth)\b[\s,.!?:-]*", re.I)
 
 
 def wake_match(text):
@@ -341,7 +341,12 @@ def wake_match(text):
     if WAKE_RE is None:
         # forgiving on purpose: any z/s/x + e + n + vowel + t/th sound (zenith, zenit, senith, xeneth, zeenath,
         # zennith...), "zen it(h)", "the nith", "zenix". Real words like "sent" or "senate" don't match.
-        WAKE_RE = re.compile(r"(?:\b(?:hey|hi|ok|okay|yo|oh|a)[\s,]+)?\b(?:[zsx]h?e{1,2}n{1,2}[aeiouy][tθ]h?|zen[\s-]+(?:it|ith|eth|ath)|the\s+nith|zenix|zenif)(?:'s|s)?\b[\s,.!?:-]*",
+        WAKE_RE = re.compile(r"(?:\b(?:hey|hi|ok|okay|yo|oh|a)[\s,]+)?\b(?:[zsx]h?e{1,2}n{1,2}[aeiouy][tθ]h?|zen[\s-]+(?:it|ith|eth|ath)|the\s+nith|zenix|zenif)(?:'s|s)?\b[\s,.!?:-]*"
+                             r"|(?:\b(?:hey|hi|ok|okay)[\s,]+)?\b(?:zen[a-z]{1,4}|xen[a-z]{1,3})\b[\s,.!?:-]*"
+                             r"|\b(?:hey|hi|ok|okay)[\s,]+(?:zen|xen)\b[\s,.!?:-]*"
+                             r"|(?<=[.!?]\s)zen\b[\s,.!?:-]*"
+                             # it often picks a first name instead: "Zander, open...", "Hey Xander, ..." (not Zain or Zayn)
+                             r"|(?:^\W*|(?<=[.!?]\s))(?:(?:hey|hi|ok|okay)[\s,]+)?(?!zain|zayn|zone|zinc)[zx][a-z]{1,3}n[a-z]{0,4},\s*",
                              re.I)
     if not WAKE_RE.search(text):
         # at the very start of what you said, also accept what the recognizer turns the name into
@@ -352,6 +357,29 @@ def wake_match(text):
         return re.sub(r"\s+", " ", text[m.end():]).strip(" ,.!?:-")
     rest = WAKE_RE.sub(" ", text, count=1)
     return re.sub(r"\s+", " ", rest).strip(" ,.!?:-")
+
+
+def after_name(text, live):
+    """The live words had the name, the final text spells it some other way ("Hey, Seneth's what's the time"): the command
+    is whatever follows the word standing where the name was. Never lose what you said."""
+    import difflib
+    words = text.split()
+    best, at = 0.0, None
+    for i, w in enumerate(words):
+        c = re.sub(r"[^a-z]", "", w.lower())
+        r = difflib.SequenceMatcher(None, c, "zenith").ratio() if c else 0
+        if r > best:
+            best, at = r, i
+    if best < 0.45:  # nothing like it: skip as many words as came before the name in the live text
+        m = WAKE_RE.search(live) or START_RE.match(live)
+        at = len(live[:m.start()].split()) if m else 0
+        if re.match(r"(?:hey|hi|ok|okay)\W*$", words[at] if at < len(words) else "", re.I):
+            at += 1
+    return " ".join(words[at + 1:]).strip(" ,.!?:-")
+
+
+STOP_WORDS = re.compile(r"(?:no |ok(?:ay)? |please |just )*(?:stop|stop it|stop talking|shut up|quiet|be quiet|never ?mind|enough|cancel)"
+                        r"(?: (?:please|now|stop|it))*", re.I)
 
 
 async def wake_loop():
@@ -384,7 +412,8 @@ async def wake_round():
             await asyncio.sleep(0.3)
             return
         speaking = PLAYER.busy()
-        if not speaking and time.time() - LAST_SPOKE[0] < 0.8:  # the room still rings with Zenith's last words
+        clean = time.time() - WAKE_MIC.clean_at < 0.5  # the speakers' sound is being removed: no echo to avoid
+        if not speaking and not clean and time.time() - LAST_SPOKE[0] < 0.8:  # the room still rings with Zenith's last words
             await asyncio.sleep(0.2)
             return
         loop = asyncio.get_running_loop()
@@ -414,7 +443,16 @@ async def wake_round():
                 hit["music"] = True
             if not hit["on"]:
                 hit["busy"] = PLAYER.busy() or BRAIN.lock.locked()
-            if hit["on"] or own_name or said_by_zenith(t) or is_echo(t):
+            if hit["on"]:  # keep judging whether you're done as the words come in
+                rest = wake_match(t)
+                WAKE.end_after = 2.5 if rest == "" else 1.7 if UNFINISHED.search(t) else 0.8
+                return
+            if clean and hit["busy"] and STOP_WORDS.fullmatch(re.sub(r"[^a-z ]", "", t.lower()).strip()):
+                hit["on"] = hit["stop"] = True  # while it talks, a plain "stop" is enough
+                loop.call_soon_threadsafe(lambda: asyncio.ensure_future(stop_all()))
+                WAKE.finish()
+                return
+            if own_name or said_by_zenith(t) or is_echo(t):
                 return
             if wake_match(t) is None:
                 if not (follow_ok and follow_open() and len(t.split()) >= 2 and not NOT_A_FOLLOWUP.match(t) and not echo_like(t)):
@@ -426,7 +464,8 @@ async def wake_round():
                 loop.call_soon_threadsafe(lambda: asyncio.ensure_future(wake_now(t)))
                 return
             hit["on"] = True
-            WAKE.end_after = 0.9  # name heard: finish as soon as you pause
+            # name heard: finish as soon as you pause; just the name so far, so wait for the command
+            WAKE.end_after = 2.5 if wake_match(t) == "" else 1.7 if UNFINISHED.search(t) else 0.8
             loop.call_soon_threadsafe(lambda: asyncio.ensure_future(wake_now(t)))
 
         if apple:
@@ -435,7 +474,7 @@ async def wake_round():
         try:
             # while Zenith talks, only a clearly louder voice than its own echo counts for the old path
             audio = await asyncio.to_thread(WAKE.record, False, 8.0 if speaking else 12.0, 30.0, 1.2,
-                                            0.03 if speaking else 0.004, APPLE.feed if apple else None, 0.15, WAKE_MIC)
+                                            0.03 if speaking and not clean else 0.004, APPLE.feed if apple else None, 0.15, WAKE_MIC)
         except Exception as e:
             if apple:
                 APPLE.cancel()
@@ -451,8 +490,15 @@ async def wake_round():
         text = None
         if apple:
             text = await asyncio.to_thread(APPLE.end, 2.5)
-            if hit["on"] and (not text or wake_match(text) is None):
-                text = hit["text"]  # the final pass dropped the name: trust what we heard live
+            if hit.get("stop"):
+                await send({"type": "status", "text": "READY"})
+                asyncio.create_task(unduck_music())
+                return
+            if hit["on"] and not hit.get("follow"):
+                if not text:
+                    text = hit["text"]
+                elif wake_match(text) is None:
+                    text = "Zenith, " + after_name(text, hit["text"])
         if not text and not hit["on"]:
             text = await asyncio.to_thread(voice.transcribe_array, audio)
         rest = wake_match(text) if text else None
@@ -463,10 +509,11 @@ async def wake_round():
             rest = text.strip()  # a follow-up question, no name needed
             hit["follow"] = True
             FOLLOW["armed"] = 0.0
-        if rest is not None and hit.get("music") and not hit.get("follow"):
+        if rest is not None and not hit.get("follow"):
             m = WAKE_RE.search(text)
-            if m:
-                rest = text[m.end():].strip()  # whatever came before the name was the song
+            # what came before the name was the song, or Zenith's own last words
+            if m and (hit.get("music") or (m.start() and time.time() - LAST_SPOKE[0] < 12 and echo_like(text[:m.start()]))):
+                rest = text[m.end():].strip()
         if not hit["on"] and (rest is None or is_echo(text) or said_by_zenith(text) or LISTEN_BUSY):
             return
         if rest is None:
@@ -494,11 +541,14 @@ async def wake_round():
                     await unduck_music()
             asyncio.create_task(run())
             await asyncio.sleep(0.6)  # let the reply start; the loop itself pauses while Zenith speaks
-        else:  # just "Zenith": no spoken "Yes?", the waveform simply starts listening for the command
-            if not hit["on"]:
-                if PLAYER.busy() or BRAIN.lock.locked():
-                    await stop_all()
-                await send({"type": "wake"})
+        elif hit["on"]:  # "Zenith" and then nothing: go quiet again, no reply
+            await send({"type": "heard", "text": ""})
+            await send({"type": "status", "text": "READY"})
+            asyncio.create_task(unduck_music())
+        else:  # the name only showed up in the final text: listen for the command
+            if PLAYER.busy() or BRAIN.lock.locked():
+                await stop_all()
+            await send({"type": "wake"})
             await do_listen(False)
 
 
@@ -599,9 +649,10 @@ async def _do_listen(manual, target=None):
         if not PLAYER.busy():
             break
         await asyncio.sleep(0.05)
-    await duck_music()
     await send({"type": "status", "text": "LISTENING"})
     apple = APPLE.ok()
+    if not apple:
+        await duck_music()
     try:
         LISTENER.live = []
         if apple:
@@ -613,13 +664,15 @@ async def _do_listen(manual, target=None):
                 if not t:
                     return
                 LISTENER.heard_at = time.time()
-                LISTENER.end_after = 2.2 if UNFINISHED.search(t) else 1.0
+                LISTENER.end_after = 1.7 if UNFINISHED.search(t) else 0.8
+                if not DUCKED[0]:  # the music pauses once you speak, not when a hand happens to go up
+                    loop.call_soon_threadsafe(lambda: asyncio.ensure_future(duck_music()))
                 loop.call_soon_threadsafe(lambda: asyncio.ensure_future(
                     send({"type": "partial", "text": t, "target": LISTEN_TARGET[0]})))
             APPLE.on_partial = heard
             await asyncio.to_thread(APPLE.begin)
             # the always-open mic, with a short rewind: words you start before the mic "opens" are kept
-            audio = await asyncio.to_thread(LISTENER.record, manual, 30.0, 7.0, 1.6, 0.004, APPLE.feed, 0.2,
+            audio = await asyncio.to_thread(LISTENER.record, manual, 30.0, 5.0, 1.2, 0.004, APPLE.feed, 0.2,
                                             WAKE_MIC, 0.6)
             sent = 0
         else:
@@ -1123,7 +1176,7 @@ async def health_loop():
             await send({"type": "health", "mic": bool(mic), "stt": bool(APPLE.ok()), "wake": s.get("wake_word", True),
                         "claude": "error" if BRAIN.last_error else "ok" if BRAIN.client is not None else "off",
                         "claude_err": BRAIN.last_error[:140], "model": extras.model_label(s),
-                        "turn_model": (BRAIN.turn_model or "").replace("claude-", ""), "follow": s.get("follow_up", True)})
+                        "turn_model": (BRAIN.turn_model or "").replace("claude-", ""), "follow": s.get("follow_up", False)})
         except Exception as e:
             log("health", repr(e))
         await asyncio.sleep(3)
@@ -1166,14 +1219,16 @@ def pick_playlist(text, items):
 
 async def music_mic_loop():
     """While music plays, listen through the mic that has the speakers' sound removed: "Zenith" is heard over any song."""
-    until, fails = 0.0, 0
+    until, fails, n = 0.0, 0, 0
     while True:
-        await asyncio.sleep(1)
+        await asyncio.sleep(0.25)
         try:
             if SPOTIFY is None:
                 continue
-            await SPOTIFY.state()
-            if SPOTIFY.playing or DUCKED[0]:
+            n += 1
+            if n % 4 == 0:
+                await SPOTIFY.state()
+            if SPOTIFY.playing or DUCKED[0] or PLAYER.busy() or BRAIN.lock.locked():  # or Zenith is about to talk
                 until = time.time() + 10  # not mid-command: it stays a little after the music stops
             # it lowers the mic for everything else on the Mac, so not while your voice is being recorded
             rec = RECORDER is not None and RECORDER.active() and brain_mod.settings().get("rec_mic", True)

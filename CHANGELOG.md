@@ -1,5 +1,15 @@
 # Zenith — features and changes
 
+## Round 19 (24 Dec) — the "Zenith" experience
+
+- **Commands are never dropped** when the name is spelled differently in the final text ("Hey, Zenin. What is…").
+- **Faster**: Zenith acts about 0.8 s after you go quiet, judged by real silence instead of the recognizer's late words. Room noise no longer keeps it waiting.
+- **Only answers when called**: follow-ups without the name are off by default (Settings → Listening).
+- "Zenith" with a pause before the command stays in the same listen. "Zenith" and then nothing: it goes quiet.
+- A raised palm no longer pauses the music until you actually speak.
+- While Zenith thinks or talks it listens with its own voice removed, and a plain "stop" is enough.
+- The name is recognized in more of the ways it gets misheard.
+
 ## Round 18 (24 Dec) — music and your name
 
 - **Music pauses the moment you say "Zenith"**, also when you say the whole command in one breath. It resumes after the answer. "Zenith, stop" leaves it paused.

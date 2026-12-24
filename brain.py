@@ -24,7 +24,7 @@ DEFAULT_SETTINGS = {"model": "claude-haiku-5-5", "voice": "af_heart", "speed": 1
                     "gestures": True, "wake_word": True, "draw_windows": True, "perm_prompted": {}, "spotify_last": None,
                     "answer_length": "short", "onboarded": False, "sites_signed_in": [],
                     "model_mode": "auto", "smart_model": "claude-sonnet-5-5", "deep_model": "claude-opus-5-5",
-                    "follow_up": True, "fillers": True, "calendar_ics": "", "brief_auto": True, "status_dots": True,
+                    "follow_up": False, "fillers": True, "calendar_ics": "", "brief_auto": True, "status_dots": True,
                     "rec_start": "main", "rec_area": "window", "rec_mic": True}
 
 # how long spoken answers may be: (rule for Claude, most sentences spoken before the rest goes on a card)

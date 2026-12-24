@@ -1412,7 +1412,7 @@ function renderSettings() {
   } else if (st.tab === 'listening') {
     body = `<h2>Listening</h2>
       ${stToggle('wake_word', 'Wake word “Zenith”', 'Always listening on your Mac; nothing leaves it until you say the name', s.wake_word !== false)}
-      ${stToggle('follow_up', 'Follow-up without the name', 'For a few seconds after I answer, just keep talking', s.follow_up !== false)}
+      ${stToggle('follow_up', 'Follow-up without the name', 'For a few seconds after I answer, just keep talking', s.follow_up === true)}
       ${stToggle('gestures', 'Hand gestures', 'Point, pinch, swipe, palm to talk, fist to stop', s.gestures !== false)}
       ${stToggle('draw_windows', 'Two-hand agent windows', 'Pinch both hands and pull apart to start an agent', s.draw_windows !== false)}`;
   } else if (st.tab === 'calendar') {
