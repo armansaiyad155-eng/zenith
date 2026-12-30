@@ -56,10 +56,9 @@ Settings live in `~/Library/Application Support/Zenith/settings.json`: your name
 ## Privacy
 
 The camera, hand tracking, speech recognition and the voice all run on your Mac. Only what you ask Claude, plus screenshots when it operates your screen, is sent to Anthropic.
-- Wake word: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and its GigaSpeech keyword model (Apache 2.0).
 
 ## Credits
 
-Inspired by [Orbit](https://x.com/nisshp27/status/2133300937062322190). Built with the [Claude Agent SDK](https://docs.claude.com/en/docs/agent-sdk/overview), [MediaPipe](https://github.com/google-ai-edge/mediapipe), [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [pywebview](https://github.com/r0x0r/pywebview).
+Inspired by [Orbit](https://x.com/nisshp27/status/2133300937062322190). Built with the [Claude Agent SDK](https://docs.claude.com/en/docs/agent-sdk/overview), [MediaPipe](https://github.com/google-ai-edge/mediapipe), [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (wake word) and [pywebview](https://github.com/r0x0r/pywebview).
 
 MIT License.
