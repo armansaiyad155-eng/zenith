@@ -23,6 +23,17 @@ get "$K/voices-v1.0.bin" "$DATA/models/voices-v1.0.bin"
 get https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task \
     "$DATA/models/hand/hand_landmarker.task"
 
+echo "→ Wake word model (18 MB, once)"
+KWS=sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
+KWT=epoch-12-avg-2-chunk-16-left-64
+if [ ! -s "$DATA/models/kws/tokens.txt" ]; then
+  mkdir -p "$DATA/models/kws"
+  curl -L --fail --progress-bar "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$KWS.tar.bz2" \
+    | tar xj -C "$DATA/models/kws" --strip-components 1 \
+        "$KWS/encoder-$KWT.int8.onnx" "$KWS/decoder-$KWT.onnx" "$KWS/joiner-$KWT.int8.onnx" "$KWS/tokens.txt" \
+    || echo "  (skipped: Zenith hears its name less well)"
+fi
+
 echo "→ Apple speech helper"
 (cd stt && swiftc -O -parse-as-library main.swift -o zenith-stt) \
   || echo "  (skipped: needs macOS 26 + Xcode tools; Zenith falls back to Whisper)"

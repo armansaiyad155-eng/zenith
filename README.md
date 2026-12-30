@@ -35,7 +35,7 @@ cd zenith
 ./setup.sh
 ```
 
-The setup script creates a Python environment in `~/Library/Application Support/Zenith`, downloads the voice and hand models (about 220 MB), builds the speech helper and installs `/Applications/Zenith.app`. Open Zenith and allow Camera, Microphone, Screen Recording and Accessibility.
+The setup script creates a Python environment in `~/Library/Application Support/Zenith`, downloads the voice, hand and wake-word models (about 240 MB), builds the speech helper and installs `/Applications/Zenith.app`. Open Zenith and allow Camera, Microphone, Screen Recording and Accessibility.
 
 After you change the code, run `./build.sh` to redeploy it. The app bundle is only rebuilt when the launcher changes, so macOS keeps your permissions.
 
@@ -56,6 +56,7 @@ Settings live in `~/Library/Application Support/Zenith/settings.json`: your name
 ## Privacy
 
 The camera, hand tracking, speech recognition and the voice all run on your Mac. Only what you ask Claude, plus screenshots when it operates your screen, is sent to Anthropic.
+- Wake word: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and its GigaSpeech keyword model (Apache 2.0).
 
 ## Credits
 

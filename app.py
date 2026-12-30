@@ -29,6 +29,7 @@ import recorder as recorder_mod  # noqa: E402
 import agents as agents_mod
 import spotify as spotify_mod
 import stt_apple
+import wakeword
 import computer as cu  # noqa: E402
 import voice  # noqa: E402
 import audio as audio_mod  # noqa: E402
@@ -399,6 +400,59 @@ async def wake_loop():
 
 
 APPLE_RESTART = [0.0]
+LAST_NAME = [0.0]  # when the name was last acted on: the next round starts with the same second and a half of sound
+
+
+SENTENCE = re.compile(r"(?<=[.!?…])\s+")
+JUST_POLITE = re.compile(r"\W*(?:please|now|okay|ok|thanks|thank you|quickly|right now|for me)?\W*", re.I)
+
+
+def is_instant(text):
+    try:
+        return bool(fast.match(text, BRAIN.panel_open if BRAIN else False))
+    except Exception:
+        return False
+
+
+def own_words(cmd):
+    """You asked, and someone kept talking behind you: an instant command is just its own sentence. Several requests
+    in a row ("Open YouTube. Turn it up.") all stay."""
+    parts = SENTENCE.split(cmd.strip(), 1)
+    if len(parts) == 2 and is_instant(parts[0]) and not wakeword.request(parts[1]):
+        return parts[0]
+    return cmd
+
+
+def command_in(text):
+    """What you asked for, from a sentence with the name in it. People talk around you, so it is what follows the name;
+    only when nothing does ("play some music, Zenith") is it the sentence that led up to it."""
+    found = list(WAKE_RE.finditer(text)) or [m for m in [START_RE.match(text)] if m]
+    if not found:
+        return ""
+    m = next((x for x in reversed(found) if not JUST_POLITE.fullmatch(text[x.end():])), found[-1])
+    after = text[m.end():].strip(" ,.!?:-")
+    before = SENTENCE.split(text[:m.start()].strip())[-1].strip(" ,.!?:-")
+    if JUST_POLITE.fullmatch(after):
+        ended = re.search(r"[.!?…]\s*$", text[:m.start()])  # a finished sentence before the name may be somebody else's
+        return wakeword.request(before) or ("" if ended else before)
+    if wakeword.request(before) and not wakeword.request(after) and not SENTENCE.search(text[m.start():m.end()]):
+        return f"{before} {after}"  # "play lofi beats, Zenith, on Spotify"
+    rest = text[m.end():].strip(" ,:-")
+    last = found[-1]
+    if last is not m and JUST_POLITE.fullmatch(text[last.end():]):  # "open settings, Zenith" said with the name twice
+        rest = text[m.end():last.start()].strip(" ,:-")
+    return own_words(rest)
+
+
+def name_command(text, tail):
+    """Only the name's sound was caught, not its spelling. tail: what was said right after it. Returns the command,
+    or '' when nobody asked for anything (people talking in the room)."""
+    cmd = wakeword.request(wake_match(tail or "") or tail)
+    if not cmd and len((tail or "").split()) <= 1:  # "play some music, Zenith": the request came first
+        cmd = wakeword.request(SENTENCE.split((text or "").strip())[-1])
+    if not cmd:  # the name was placed a little late: an instant command anywhere in it is still yours
+        cmd = next((p.strip() for p in re.split(r"[.!?,…]+\s*", text or "") if len(p.split()) > 1 and is_instant(p)), "")
+    return own_words(cmd)
 
 
 async def wake_round():
@@ -406,6 +460,7 @@ async def wake_round():
         APPLE_RESTART[0] = time.time()  # the speech helper exited: bring it back (Whisper covers the gap)
         log("restarting Apple speech helper")
         APPLE.start()
+    global NAME_EAR
     if True:
         s = brain_mod.settings()
         if not s.get("wake_word", True) or LISTENER.active:
@@ -427,6 +482,31 @@ async def wake_round():
             await SPOTIFY.state()  # is music on? lyrics must never pass for a follow-up
         follow = follow_open() and not speaking and time.time() - LAST_SPOKE[0] > 0.6
         follow_ok = follow
+        if NAME_EAR is None:
+            NAME_EAR = await asyncio.to_thread(wakeword.Spotter, log)
+        NAME_EAR.begin()
+        said_name = time.time() - LAST_SPOKE[0] < 2.5 and any(wake_match(x) is not None for x in LAST_SAID[-2:])
+
+        def name_heard(at):  # the sound of the name, whatever the recognizer makes of it
+            if hit.get("name") or own_name or said_name:
+                return
+            if at < 1.5 * 16000 and time.time() - LAST_NAME[0] < 3:
+                return  # the same "Zenith" again, from the start of this round's sound
+            hit["name"] = at
+            if hit["on"]:
+                return
+            hit["busy"] = PLAYER.busy() or BRAIN.lock.locked()
+            hit["on"], hit["named"] = True, time.time()
+            WAKE.heard_at = time.time()
+            WAKE.end_after = 2.5
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(wake_now("(sound)")))
+
+        def feed(samples):
+            if apple:
+                APPLE.feed(samples)
+            at = NAME_EAR.feed(samples)
+            if at:
+                name_heard(at)
 
         def heard(t):
             try:
@@ -445,7 +525,14 @@ async def wake_round():
                 hit["busy"] = PLAYER.busy() or BRAIN.lock.locked()
             if hit["on"]:  # keep judging whether you're done as the words come in
                 rest = wake_match(t)
+                if rest is None and hit.get("named") and WAKE.last_voice - hit["named"] < 0.3:
+                    rest = ""  # nothing said since the name yet
                 WAKE.end_after = 2.5 if rest == "" else 1.7 if UNFINISHED.search(t) else 0.8
+                if rest:  # you're done and someone else is talking on: answer now instead of waiting for the room
+                    m = WAKE_RE.search(t)
+                    said = t[m.end():].strip() if m else ""
+                    if own_words(said) != said and len(said[len(own_words(said)):].split()) >= 3:
+                        WAKE.finish()
                 return
             if clean and hit["busy"] and STOP_WORDS.fullmatch(re.sub(r"[^a-z ]", "", t.lower()).strip()):
                 hit["on"] = hit["stop"] = True  # while it talks, a plain "stop" is enough
@@ -474,7 +561,7 @@ async def wake_round():
         try:
             # while Zenith talks, only a clearly louder voice than its own echo counts for the old path
             audio = await asyncio.to_thread(WAKE.record, False, 8.0 if speaking else 12.0, 30.0, 1.2,
-                                            0.03 if speaking and not clean else 0.004, APPLE.feed if apple else None, 0.15, WAKE_MIC)
+                                            0.03 if speaking and not clean else 0.004, feed, 0.15, WAKE_MIC)
         except Exception as e:
             if apple:
                 APPLE.cancel()
@@ -494,13 +581,21 @@ async def wake_round():
                 await send({"type": "status", "text": "READY"})
                 asyncio.create_task(unduck_music())
                 return
-            if hit["on"] and not hit.get("follow"):
+            if hit.get("named") and wake_match(text or "") is None and wake_match(hit["text"]) is None:
+                tail = await asyncio.to_thread(APPLE.transcribe, audio[max(0, hit["name"] - 8800):], 2.5)
+                cmd = name_command(text, tail)
+                log("name by sound:", repr(text), "->", repr(tail), "->", repr(cmd))
+                text = "Zenith, " + cmd
+            elif hit["on"] and not hit.get("follow"):
                 if not text:
                     text = hit["text"]
                 elif wake_match(text) is None:
                     text = "Zenith, " + after_name(text, hit["text"])
         if not text and not hit["on"]:
             text = await asyncio.to_thread(voice.transcribe_array, audio)
+        elif hit.get("named") and not apple:  # Whisper only: just the part after the name
+            tail = await asyncio.to_thread(voice.transcribe_array, audio[max(0, hit["name"] - 8800):])
+            text = "Zenith, " + name_command("", tail)
         rest = wake_match(text) if text else None
         if rest is None and text and (hit.get("follow") or (follow_ok and not hit["on"] and len(text.split()) >= 2
                                                             and not NOT_A_FOLLOWUP.match(text) and not is_echo(text)
@@ -509,15 +604,13 @@ async def wake_round():
             rest = text.strip()  # a follow-up question, no name needed
             hit["follow"] = True
             FOLLOW["armed"] = 0.0
-        if rest is not None and not hit.get("follow"):
-            m = WAKE_RE.search(text)
-            # what came before the name was the song, or Zenith's own last words
-            if m and (hit.get("music") or (m.start() and time.time() - LAST_SPOKE[0] < 12 and echo_like(text[:m.start()]))):
-                rest = text[m.end():].strip()
+        if rest and not hit.get("follow"):
+            rest = command_in(text)
         if not hit["on"] and (rest is None or is_echo(text) or said_by_zenith(text) or LISTEN_BUSY):
             return
         if rest is None:
             rest = ""
+        LAST_NAME[0] = time.time()
         log("follow-up" if hit.get("follow") else "wake", repr(text))
         if rest.lower().strip(" .!") in ("stop", "cancel", "never mind", "nevermind", "shut up", "quiet", "be quiet"):
             await stop_all()
@@ -1414,6 +1507,7 @@ SPOTIFY = None
 APPLE = stt_apple.AppleSTT(lambda *a: log(*a))
 PLAYER = audio_mod.Player()
 LISTENER = audio_mod.Listener()
+NAME_EAR = None  # hears the sound of "Zenith", beside the speech recognizer (loaded with the first listen)
 WAKE = audio_mod.Listener()
 WAKE_MIC = audio_mod.Mic()  # stays open, so the start of "Zenith" is never lost between rounds
 PANEL = None

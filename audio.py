@@ -186,7 +186,7 @@ class Listener:
         chunks = []
         spoke = False
         voiced = 0.0  # seconds of speech heard: a cough or click doesn't count as having spoken
-        start = last_voice = time.time()
+        start = last_voice = self.last_voice = time.time()
         noise = [0.001]
         recent = []  # loudness of the last few seconds
         self._end.clear()
@@ -237,9 +237,10 @@ class Listener:
                     thresh = max(floor, np.median(noise) * 3.5)  # this mic is quiet: noise ~0.0006, speech ~0.005-0.1
                     recent.append(rms)
                     del recent[:-80]
-                    if rms > thresh and rms > 0.1 * max(recent):  # far below your voice is the room, not you
+                    # far below your voice is the room, not you; once you've called Zenith, others talking behind you too
+                    if rms > thresh and rms > (0.2 if self.end_after else 0.1) * max(recent):
                         voiced += len(new) / SR_IN
-                        last_voice = now
+                        last_voice = self.last_voice = now
                         if voiced > min_voiced:
                             spoke = self.spoke = True
                     elif not spoke:

@@ -1,5 +1,12 @@
 # Zenith — features and changes
 
+## Round 20 (30 Dec) — hearing you when others are talking
+
+- **Second ear for the name**: a tiny offline wake-word model listens for the sound of "Zenith" beside the speech recognizer. On 80 test calls with people talking behind, the two together catch 52 instead of 40; in a quiet room 79 instead of 76.
+- **Only your words become the command**: what others say before and after you is dropped. Before, "…too expensive. Zenith, what time is it? This cowboy…" was sent whole.
+- Instant commands run even if someone keeps talking behind you.
+- If only the sound of the name was caught, Zenith acts only when what follows is a request, so background talk isn't answered.
+
 ## Round 19 (24 Dec) — the "Zenith" experience
 
 - **Commands are never dropped** when the name is spelled differently in the final text ("Hey, Zenin. What is…").
