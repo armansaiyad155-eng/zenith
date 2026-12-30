@@ -668,7 +668,7 @@ function connect() {
       case 'wake': setStatus('LISTENING'); setFollow(false); break;
       case 'follow': setFollow(m.on, m.secs); break;
       case 'health': setHealth(m); break;
-      case 'model_used': lastModel = m.model; break;
+      case 'model_used': lastModel = m.model; if (m.fast) lastFast = m.fast === 'on' ? 'on' : m.why || m.fast; break;
       case 'settings_open': openSettings(m.tab); break;
       case 'health_toggle': $('health').classList.toggle('hide'); break;
       case 'reopen': reopenLast(); break;
@@ -1318,7 +1318,7 @@ function setFollow(on, secs = 8) {
 }
 
 // ---------------- status dots (#24) ----------------
-let lastModel = '', camOk = false;
+let lastModel = '', lastFast = '', camOk = false;
 function setHealth(h) {
   const el = $('health');
   if (!el) return;
@@ -1410,6 +1410,8 @@ function renderSettings() {
     body = `<h2>Brain</h2><p class="st-p">Which Claude model answers you. Say “switch to Sonnet”, “use Opus” or “auto mode” any time.</p>
       <div class="st-models">${ST_MODELS.map((m) => `<div class="st-model${mode === m.id ? ' sel' : ''}" data-hit="btn" data-mode="${m.id}">
         <div class="st-orb ${m.id}"></div><div><b>${m.name} <em>${m.tag}</em></b><span>${m.sub}</span></div></div>`).join('')}</div>
+      ${stToggle('fast_mode', 'Fast mode', 'Same Opus, up to 2.5× faster. Costs extra: paid from your Claude usage credits, not your plan', s.fast_mode === true)}
+      ${s.fast_mode ? `<p class="st-p dim">${mode === 'auto' ? 'Quick things stay on Haiku. Harder ones go to fast Opus.' : mode === 'deep' ? 'Every answer uses fast Opus. Auto costs less.' : 'Not in use: this model has no fast mode. Pick Auto or Opus.'}${lastFast ? ' Last Opus answer: ' + (lastFast === 'on' ? 'fast.' : lastFast === 'extra_usage_disabled' ? 'normal speed. Turn on usage credits at claude.ai → Settings → Usage.' : 'normal speed (' + esc(lastFast.replace(/_/g, ' ')) + ').') : ''}</p>` : ''}
       <p class="st-p dim">${lastModel ? 'Last answer: ' + esc(lastModel) + '. ' : ''}Agent windows use Sonnet in Auto, since their tasks run longer.</p>`;
   } else if (st.tab === 'listening') {
     body = `<h2>Listening</h2>
@@ -1450,7 +1452,7 @@ function renderSettings() {
   q('[data-tab]').forEach((b) => (b.onclick = () => { st.tab = b.dataset.tab; renderSettings(); }));
   el.querySelector('.st-x').onclick = closeSettings;
   el.onclick = (e) => { if (e.target === el) closeSettings(); };
-  q('.st-sw[data-k]').forEach((b) => (b.onclick = async () => { const k = b.dataset.k, on = !b.classList.contains('on'); b.classList.toggle('on', on); await stSave({ [k]: on }); if (k === 'status_dots') $('health').classList.toggle('hide', !on); }));
+  q('.st-sw[data-k]').forEach((b) => (b.onclick = async () => { const k = b.dataset.k, on = !b.classList.contains('on'); b.classList.toggle('on', on); await stSave({ [k]: on }); if (k === 'status_dots') $('health').classList.toggle('hide', !on); if (k === 'fast_mode' && st) { lastFast = ''; renderSettings(); } }));
   q('[data-len]').forEach((b) => (b.onclick = async () => { await stSave({ answer_length: b.dataset.len }); renderSettings(); }));
   q('[data-voice]').forEach((b) => (b.onclick = async () => { await stSave({ voice: b.dataset.voice }); wsSend({ type: 'voice_preview', voice: b.dataset.voice }); renderSettings(); }));
   q('[data-mode]').forEach((b) => (b.onclick = async () => { await stSave({ model_mode: b.dataset.mode }); renderSettings(); }));

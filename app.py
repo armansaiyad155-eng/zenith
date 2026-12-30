@@ -1139,6 +1139,12 @@ async def run_extra(a):
     if kind == "calendar":
         await show_calendar(a[1])
         return True
+    if kind == "fast_mode":
+        s = extras.set_fast_mode(a[1])
+        await send({"type": "settings", "settings": s})
+        asyncio.create_task(BRAIN.prewarm())
+        await say("Fast mode on. Harder questions go to fast Opus, paid from your usage credits." if a[1] else "Fast mode off.")
+        return True
     if kind == "model":
         mode = a[1]
         brain_mod.save_settings({"model_mode": mode})
@@ -1844,6 +1850,9 @@ async def api_settings(req):
     if req.method == "POST":
         body = await req.json()
         s = brain_mod.save_settings(body)
+        if "fast_mode" in body:
+            s = extras.set_fast_mode(body["fast_mode"])
+            asyncio.create_task(BRAIN.prewarm())
         if "calendar_ics" in body:
             extras._ICS_CACHE.update(url="", at=0.0, text="")
             asyncio.create_task(extras.refresh_brief())

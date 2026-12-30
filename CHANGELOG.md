@@ -1,5 +1,12 @@
 # Zenith — features and changes
 
+## Round 21 (30 Dec) — fast mode
+
+- **Settings → Brain → Fast mode**, or say "turn on fast mode" / "turn off fast mode". Off by default.
+- It uses Claude's fast mode: Opus 5.5, up to 2.5× faster, **billed to your Claude usage credits** instead of your plan. Haiku and Sonnet have no fast mode.
+- In Auto, quick things stay on Haiku and harder ones go to fast Opus instead of Sonnet. Agent windows and the live camera never use it, to avoid big bills.
+- Settings shows whether the last Opus answer was really fast, and why if it wasn't.
+
 ## Round 20 (30 Dec) — hearing you when others are talking
 
 - **Second ear for the name**: a tiny offline wake-word model listens for the sound of "Zenith" beside the speech recognizer. On 80 test calls with people talking behind, the two together catch 52 instead of 40; in a quiet room 79 instead of 76.

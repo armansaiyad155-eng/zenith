@@ -581,14 +581,37 @@ def model_for(text, s=None):
     harder ones (reasoning, writing, code, computer use)."""
     s = s or brain_mod.settings()
     mode = s.get("model_mode", "auto")
+    if s.get("fast_mode") and text.startswith("[LIVE"):  # the camera asks again and again: never on paid fast mode
+        return s.get("model") or MODELS["fast"][0]
     if mode in MODELS:
         return MODELS[mode][0] if mode != "fast" else s.get("model") or MODELS["fast"][0]
     if text.startswith("[LIVE"):
         return s.get("model") or MODELS["fast"][0]
     words = len(text.split())
     if words > 28 or HARD.search(text):
+        if s.get("fast_mode"):  # only Opus has a fast mode
+            return s.get("deep_model") or MODELS["deep"][0]
         return s.get("smart_model") or MODELS["smart"][0]
     return s.get("model") or MODELS["fast"][0]
+
+
+def set_fast_mode(on):
+    """Claude's fast mode (Opus up to 2.5x faster, paid from usage credits). It does nothing on Haiku or Sonnet, so
+    switching it on from those moves to Auto: Haiku for quick things, fast Opus for harder ones."""
+    ch = {"fast_mode": bool(on)}
+    if on and brain_mod.settings().get("model_mode", "auto") in ("fast", "smart"):
+        ch["model_mode"] = "auto"
+    return brain_mod.save_settings(ch)
+
+
+def fast_mode_command(text):
+    """True / False for "turn fast mode on / off", None for anything else."""
+    t = _norm(text)
+    m = re.fullmatch(r"(?:turn|switch) (on|off) (?:the |claude(?:'s)? )?fast mode|(?:turn |switch |set )?(?:the |claude(?:'s)? )?fast mode (?:to )?(on|off)|"
+                     r"(enable|disable|start|stop) (?:the |claude(?:'s)? )?fast mode", t)
+    if not m:
+        return True if re.fullmatch(r"(?:switch to |use |go to |go into )?(?:the |claude(?:'s)? )?fast mode", t) else None
+    return next(g for g in m.groups() if g) in ("on", "enable", "start")
 
 
 def model_command(text):

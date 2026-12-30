@@ -89,6 +89,9 @@ def match(text, panel_open):
         return [("ui", {"type": "settings_open", "tab": tab})]
     if re.fullmatch(r"(?:which|what) model (?:are you (?:using|on)|is (?:this|it))|what(?:'s| is) your (?:model|brain)", t):
         return [("model_say",)]
+    fm = extras.fast_mode_command(t)
+    if fm is not None:
+        return [("fast_mode", fm)]
     mode = extras.model_command(t)
     if mode:
         return [("model", mode)]

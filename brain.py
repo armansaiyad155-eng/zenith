@@ -7,7 +7,7 @@ import uuid
 
 from claude_agent_sdk import (
     StreamEvent,
-    AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage, TextBlock, ToolUseBlock,
+    AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage, SystemMessage, TextBlock, ToolUseBlock,
     create_sdk_mcp_server, tool,
 )
 
@@ -24,7 +24,7 @@ DEFAULT_SETTINGS = {"model": "claude-haiku-5-5", "voice": "af_heart", "speed": 1
                     "gestures": True, "wake_word": True, "draw_windows": True, "perm_prompted": {}, "spotify_last": None,
                     "answer_length": "short", "onboarded": False, "sites_signed_in": [],
                     "model_mode": "auto", "smart_model": "claude-sonnet-5-5", "deep_model": "claude-opus-5-5",
-                    "follow_up": False, "fillers": True, "calendar_ics": "", "brief_auto": True, "status_dots": True,
+                    "fast_mode": False, "follow_up": False, "fillers": True, "calendar_ics": "", "brief_auto": True, "status_dots": True,
                     "rec_start": "main", "rec_area": "window", "rec_mic": True}
 
 # how long spoken answers may be: (rule for Claude, most sentences spoken before the rest goes on a card)
@@ -283,6 +283,8 @@ class Brain:
         self.cur_model = None
         self.last_error = ""
         self.turn_model = ""
+        self.fast_on = False   # was this connection opened with Claude's fast mode?
+        self.fast_state = ""   # what Claude reported for the last Opus answer: on, off or cooldown
         import overlay as overlay_mod
         self.overlay = overlay_mod.Overlay()
 
@@ -930,12 +932,16 @@ class Brain:
 
     async def _connect(self):
         s = settings()
-        self.cur_model = s["model"]
+        self.fast_on = bool(s.get("fast_mode"))
+        # fast mode only stays available if the connection opens on Opus; it then survives switching to Haiku and back
+        self.cur_model = s.get("deep_model") if self.fast_on else s["model"]
         tools = self._tools()
         server = create_sdk_mcp_server(name="zenith", version="1.0.0", tools=tools)
         opts = ClaudeAgentOptions(
             system_prompt=SYSTEM.format(name=s["name"] or "the user", today=time.strftime("%A %d %B %Y")) + memory_prompt(),
-            model=s["model"],
+            model=self.cur_model,
+            # Claude's fast mode: Opus only, billed to usage credits. Agent windows never use it (long tasks, big bills).
+            settings=json.dumps({"fastMode": True}) if self.fast_on else None,
             mcp_servers={"zenith": server},
             allowed_tools=[f"mcp__zenith__{t.name}" for t in tools] + ["WebSearch", "WebFetch"],
             disallowed_tools=["Bash", "Write", "Edit", "NotebookEdit", "Task", "Agent", "Read", "Glob", "Grep"],
@@ -966,6 +972,8 @@ class Brain:
         import extras
         async with self.lock:
             try:
+                if self.client is not None and self.fast_on != bool(settings().get("fast_mode")):
+                    await self.reset()  # fast mode was switched: it is fixed when the connection opens
                 if self.client is None:
                     await self.emit({"type": "status", "text": "WAKING"})
                     await self._connect()
@@ -1014,6 +1022,12 @@ class Brain:
                         break
                     except asyncio.TimeoutError:
                         raise RuntimeError("Claude stopped responding; I've reset, please ask again")
+                    if isinstance(msg, SystemMessage) and msg.subtype == "init" and "opus" in self.turn_model:
+                        self.fast_state = msg.data.get("fast_mode_state") or "off"
+                        if self.fast_on:
+                            why = msg.data.get("fast_mode_disabled_reason") or ""
+                            print("fast mode", self.fast_state, why, flush=True)
+                            await self.emit({"type": "model_used", "model": self.turn_model, "fast": self.fast_state, "why": why})
                     if isinstance(msg, StreamEvent) and msg.parent_tool_use_id is None:
                         ev = msg.event or {}
                         et = ev.get("type")
@@ -1103,8 +1117,10 @@ class Brain:
         return out
 
     async def prewarm(self):
-        """Connect to Claude at launch so the first command doesn't wait for it."""
+        """Connect to Claude at launch (or after fast mode is switched) so the next command doesn't wait for it."""
         async with self.lock:
+            if self.client is not None and self.fast_on != bool(settings().get("fast_mode")):
+                await self.reset()
             if self.client is None:
                 try:
                     await self._connect()
